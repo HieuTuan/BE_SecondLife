@@ -29,6 +29,7 @@ public class Shipment {
     @Column(columnDefinition = "TEXT")
     private String shareLink;
     private Instant lastReconciledAt;
+    private Instant lalamoveStatusCheckedAt;
     @Column(name = "order_id")
     private UUID orderId;
     @ManyToOne(fetch = FetchType.LAZY)
@@ -99,6 +100,9 @@ public class Shipment {
     private Instant lastFeeEventAt;
     private Instant deliveredAt;
     private String podUrl;
+    @Column(length = 20)
+    private String proofOfDeliveryStatus;
+    private Instant proofOfDeliveryAt;
     private String lastError;
     @Column(nullable = false)
     private Instant createdAt = Instant.now();

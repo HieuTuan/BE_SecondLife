@@ -135,6 +135,7 @@ class LalamoveShippingProviderTest {
         expect(module, HttpMethod.GET, "/v3/orders/" + ORDER).andRespond(withSuccess(envelope(nativeOrder), MediaType.APPLICATION_JSON));
         JsonNode detail = module.provider().detail(ORDER);
         assertEquals("https://images.lalamove.com/pod.jpg", detail.path("pod_url").asText());
+        assertEquals("DELIVERED", detail.path("pod_status").asText());
         assertEquals("2026-10-12T09:00:00Z", detail.path("delivered_at").asText());
         assertEquals("driver-1", detail.path("driver_id").asText());
         module.server().verify();

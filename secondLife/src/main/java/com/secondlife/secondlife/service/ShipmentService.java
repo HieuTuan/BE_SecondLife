@@ -38,6 +38,7 @@ public interface ShipmentService {
     ShipmentResponse sync(UUID actor, boolean staff, UUID id);
 
     void receiveLalamove(JsonNode body);
+    void pollNextLalamoveShipment();
 
     ShipmentResponse reconcileCreation(UUID actor, boolean staff, UUID id, String code);
 

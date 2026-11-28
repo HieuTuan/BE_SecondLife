@@ -23,10 +23,13 @@ public class LegacyFlywayConfiguration {
     private static final AppliedScript LEGACY_V77 = new AppliedScript(
             "V77__cleanup_redundant_tables_and_add_missing_fks.sql", 1851285675);
     // These migrations are already applied on the shared database, but their
-    // SQL files are absent from this branch. Wallet changes use separate versions.
+    // SQL files are absent from some branches. Keep these exact checksums.
     private static final Map<String, AppliedScript> KNOWN_APPLIED_SCRIPTS = Map.of(
             "104", new AppliedScript("V104__account_for_topup_package_revenue.sql", -77729515),
-            "105", new AppliedScript("V105__set_returning_status_for_posts_awaiting_hub_return.sql", -1984584117));
+            "105", new AppliedScript("V105__set_returning_status_for_posts_awaiting_hub_return.sql", -1984584117),
+            "109", new AppliedScript("V109__user_bank_account_history.sql", -632521077),
+            "110", new AppliedScript("V110__wallet_withdrawal_enhancements.sql", -665332247),
+            "111", new AppliedScript("V111__terms_of_service_and_policy_acceptance.sql", 907147794));
 
     @Bean
     FlywayMigrationStrategy legacyMigrationStrategy(

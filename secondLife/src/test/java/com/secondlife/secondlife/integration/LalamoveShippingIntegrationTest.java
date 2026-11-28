@@ -92,6 +92,7 @@ class LalamoveShippingIntegrationTest {
     @Autowired com.secondlife.secondlife.service.OrderAutoReleaseService autoRelease;
     @Autowired com.secondlife.secondlife.scheduler.OrderDisputeRefundScheduler disputeRefunds;
     @Autowired com.secondlife.secondlife.service.OrderService orderService;
+    @Autowired com.secondlife.secondlife.service.ShipmentService shipmentService;
     @Autowired com.secondlife.secondlife.repository.OrderRepository orderRepository;
     @MockitoBean(name = "orderReleaseClock") Clock releaseClock;
     @MockitoBean ShippingProvider carrier;
@@ -275,6 +276,41 @@ class LalamoveShippingIntegrationTest {
         mvc.perform(put("/api/v1/orders/"+buyerCancelled+"/cancel").header("Authorization",bearer(other.buyer()))).andExpect(status().isOk());
         mvc.perform(get("/api/v1/sellers/"+other.seller().getId()+"/reputation")).andExpect(status().isOk())
             .andExpect(jsonPath("$.data.score").value(org.hamcrest.Matchers.nullValue())).andExpect(jsonPath("$.data.evaluatedOrders").value(0));
+    }
+
+    @Test void confirmedDeliveryWebhookWinsOverARecentPickedUpObservation() throws Exception {
+        Fixture f = fixture();
+        UUID id = checkout(f, quoteId(quote(f)));
+        JsonNode shipment = create(f.seller(), id, UUID.randomUUID());
+        String code = shipment.path("orderCode").asText();
+        Instant deliveredAt = Instant.now().minusSeconds(3);
+        when(carrier.detail(code)).thenReturn(json(Map.of("order_code", code, "status", "PICKED_UP")));
+
+        mvc.perform(post("/api/v1/shipments/" + shipment.path("shipmentId").asText() + "/sync")
+                .header("Authorization", bearer(f.buyer()))).andExpect(status().isOk());
+        assertOrder(id, "SHIPPED", "HELD");
+
+        callback(event(code, "COMPLETED", deliveredAt, UUID.randomUUID().toString(), FEE)).andExpect(status().isOk());
+        assertOrder(id, "DELIVERED", "HELD");
+    }
+
+    @Test void backgroundCheckUpdatesDeliveryWithoutAClientSyncOrWebhook() throws Exception {
+        Fixture f = fixture();
+        UUID id = checkout(f, quoteId(quote(f)));
+        JsonNode shipment = create(f.seller(), id, UUID.randomUUID());
+        UUID shipmentId = UUID.fromString(shipment.path("shipmentId").asText());
+        String code = shipment.path("orderCode").asText();
+        jdbc.update("UPDATE shipments SET created_at = now() - interval '59 days' WHERE id = ?", shipmentId);
+        when(carrier.detail(code)).thenReturn(json(Map.of("order_code", code, "status", "COMPLETED", "total_fee", FEE)));
+
+        shipmentService.pollNextLalamoveShipment();
+        shipmentService.pollNextLalamoveShipment();
+
+        assertOrder(id, "DELIVERED", "HELD");
+        assertEquals("DELIVERED", jdbc.queryForObject("SELECT status FROM shipments WHERE id = ?", String.class, shipmentId));
+        assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM shipment_events WHERE shipment_id = ? AND type = 'RECONCILIATION'",
+                Integer.class, shipmentId));
+        verify(carrier, times(1)).detail(code);
     }
 
     @Test void syncObservationDoesNotInventPickupTimeAndOlderVerifiedPickupStillSuppliesActualTimestamp() throws Exception {
