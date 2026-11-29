@@ -2,8 +2,7 @@ package com.secondlife.secondlife.config;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
-import java.util.Objects;
+import java.util.Set;
 
 import org.flywaydb.core.Flyway;
 import org.flywaydb.core.api.MigrationInfo;
@@ -21,15 +20,17 @@ public class LegacyFlywayConfiguration {
 
     private static final Logger log = LoggerFactory.getLogger(LegacyFlywayConfiguration.class);
     private static final AppliedScript LEGACY_V77 = new AppliedScript(
-            "V77__cleanup_redundant_tables_and_add_missing_fks.sql", 1851285675);
-    // These migrations are already applied on the shared database, but their
-    // SQL files are absent from some branches. Keep these exact checksums.
-    private static final Map<String, AppliedScript> KNOWN_APPLIED_SCRIPTS = Map.of(
-            "104", new AppliedScript("V104__account_for_topup_package_revenue.sql", -77729515),
-            "105", new AppliedScript("V105__set_returning_status_for_posts_awaiting_hub_return.sql", -1984584117),
-            "109", new AppliedScript("V109__user_bank_account_history.sql", -632521077),
-            "110", new AppliedScript("V110__wallet_withdrawal_enhancements.sql", -665332247),
-            "111", new AppliedScript("V111__terms_of_service_and_policy_acceptance.sql", 907147794));
+            "77", "V77__cleanup_redundant_tables_and_add_missing_fks.sql", 1851285675);
+    // Some branches have already applied these scripts. Version 113 was used
+    // independently for terms management and delivery proof before the latter moved to V114.
+    private static final Set<AppliedScript> KNOWN_APPLIED_SCRIPTS = Set.of(
+            new AppliedScript("104", "V104__account_for_topup_package_revenue.sql", -77729515),
+            new AppliedScript("105", "V105__set_returning_status_for_posts_awaiting_hub_return.sql", -1984584117),
+            new AppliedScript("109", "V109__user_bank_account_history.sql", -632521077),
+            new AppliedScript("110", "V110__wallet_withdrawal_enhancements.sql", -665332247),
+            new AppliedScript("111", "V111__terms_of_service_and_policy_acceptance.sql", 907147794),
+            new AppliedScript("113", "V113__terms_management_versioning_and_audit.sql", 1309711964),
+            new AppliedScript("113", "V113__store_lalamove_delivery_proof.sql", 526244070));
 
     @Bean
     FlywayMigrationStrategy legacyMigrationStrategy(
@@ -61,12 +62,10 @@ public class LegacyFlywayConfiguration {
         if (migration.getState() != MigrationState.MISSING_SUCCESS || migration.getVersion() == null) {
             return false;
         }
-        String version = migration.getVersion().getVersion();
-        AppliedScript script = allowLegacyV77 && "77".equals(version)
-                ? LEGACY_V77 : KNOWN_APPLIED_SCRIPTS.get(version);
-        return script != null && script.name().equals(migration.getScript())
-                && Objects.equals(script.checksum(), migration.getAppliedChecksum());
+        var applied = new AppliedScript(
+                migration.getVersion().getVersion(), migration.getScript(), migration.getAppliedChecksum());
+        return KNOWN_APPLIED_SCRIPTS.contains(applied) || (allowLegacyV77 && LEGACY_V77.equals(applied));
     }
 
-    private record AppliedScript(String name, int checksum) {}
+    private record AppliedScript(String version, String name, Integer checksum) {}
 }

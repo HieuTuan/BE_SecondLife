@@ -1,5 +1,6 @@
 package com.secondlife.secondlife.service.impl;
 
+import com.secondlife.secondlife.dto.request.BankAccountRequest;
 import com.secondlife.secondlife.dto.request.WalletWithdrawalRequest;
 import com.secondlife.secondlife.dto.request.WalletWithdrawalReviewRequest;
 import com.secondlife.secondlife.dto.response.WalletWithdrawalResponse;
@@ -22,6 +23,7 @@ import com.secondlife.secondlife.repository.WalletTransactionRepository;
 import com.secondlife.secondlife.repository.WalletWithdrawalRepository;
 import com.secondlife.secondlife.repository.WalletWithdrawalStatusHistoryRepository;
 import com.secondlife.secondlife.service.NotificationService;
+import com.secondlife.secondlife.service.ProfileBankAccountService;
 import com.secondlife.secondlife.service.WalletService;
 import com.secondlife.secondlife.integration.storage.ReportEvidenceStorage;
 import com.secondlife.secondlife.dto.response.ReportEvidenceContent;
@@ -65,6 +67,7 @@ public class WalletServiceImpl implements WalletService {
     private final WalletWithdrawalRepository walletWithdrawalRepository;
     private final WalletWithdrawalStatusHistoryRepository withdrawalHistoryRepository;
     private final ReportEvidenceStorage reportEvidenceStorage;
+    private final ProfileBankAccountService bankAccounts;
     @Value("${app.wallet.withdrawal.bank-warning.version:withdrawal-bank-warning-v1}")
     private String bankWarningVersion = "withdrawal-bank-warning-v1";
     @Value("${app.wallet.withdrawal.max-pending:3}")
@@ -75,14 +78,14 @@ public class WalletServiceImpl implements WalletService {
     public WalletServiceImpl(UserWalletRepository userWalletRepository,
                              WalletTransactionRepository walletTransactionRepository,
                              UserRepository userRepository, WalletMapper walletMapper) {
-        this(userWalletRepository, walletTransactionRepository, userRepository, null, null, null, null, walletMapper);
+        this(userWalletRepository, walletTransactionRepository, userRepository, null, null, null, null, null, walletMapper);
     }
 
     public WalletServiceImpl(UserWalletRepository userWalletRepository,
                              WalletTransactionRepository walletTransactionRepository,
                              UserRepository userRepository,
                              NotificationService notificationService, WalletMapper walletMapper) {
-        this(userWalletRepository, walletTransactionRepository, userRepository, notificationService, null, null, null, walletMapper);
+        this(userWalletRepository, walletTransactionRepository, userRepository, notificationService, null, null, null, null, walletMapper);
     }
 
     public WalletServiceImpl(UserWalletRepository userWalletRepository,
@@ -92,7 +95,7 @@ public class WalletServiceImpl implements WalletService {
                              WalletWithdrawalRepository walletWithdrawalRepository,
                              WalletMapper walletMapper) {
         this(userWalletRepository, walletTransactionRepository, userRepository, notificationService,
-                walletWithdrawalRepository, null, null, walletMapper);
+                walletWithdrawalRepository, null, null, null, walletMapper);
     }
 
     @Autowired
@@ -103,6 +106,7 @@ public class WalletServiceImpl implements WalletService {
                              @Autowired(required = false) WalletWithdrawalRepository walletWithdrawalRepository,
                              @Autowired(required = false) WalletWithdrawalStatusHistoryRepository withdrawalHistoryRepository,
                              @Autowired(required = false) ReportEvidenceStorage reportEvidenceStorage,
+                             ProfileBankAccountService bankAccounts,
                              WalletMapper walletMapper) {
         this.walletMapper = walletMapper;
 
@@ -113,6 +117,7 @@ public class WalletServiceImpl implements WalletService {
         this.walletWithdrawalRepository = walletWithdrawalRepository;
         this.withdrawalHistoryRepository = withdrawalHistoryRepository;
         this.reportEvidenceStorage = reportEvidenceStorage;
+        this.bankAccounts = bankAccounts;
     }
 
     @Override
@@ -449,6 +454,11 @@ public class WalletServiceImpl implements WalletService {
         withdrawal.setBankInfoWarningVersion(warningVersion);
         withdrawal.setIdempotencyKey(idempotencyKey == null || idempotencyKey.isBlank() ? null : idempotencyKey.trim());
         withdrawal = walletWithdrawalRepository.save(withdrawal);
+        if (bankAccounts != null) {
+            bankAccounts.initializeFromWithdrawal(userId, new BankAccountRequest(
+                    withdrawal.getBankCode(), withdrawal.getBankName(),
+                    withdrawal.getAccountNumber(), withdrawal.getAccountHolderName()));
+        }
         recordWithdrawalStatus(withdrawal, null, "PENDING", user, "REQUESTED", null);
 
         createTransaction(wallet, request.amount().negate(), WalletTransactionType.WITHDRAW, withdrawal.getId());

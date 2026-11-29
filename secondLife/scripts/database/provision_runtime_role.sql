@@ -52,9 +52,10 @@ DECLARE
         'seller_verification_events', 'seller_verifications', 'sepay_transfer_receipts',
         'shipment_events', 'shipments', 'shipping_pickup_addresses', 'shipping_quotes',
         'system_order_funds', 'system_wallet_transactions', 'system_wallets', 'topup_packages',
-        'user_device_tokens', 'user_profiles', 'user_reports', 'user_role_audit', 'user_roles',
-        'user_wallets', 'users', 'video_upload_sessions', 'video_verification_windows',
-        'wallet_transactions', 'wallet_withdrawals'
+        'user_bank_account_history', 'user_bank_accounts', 'user_device_tokens', 'user_profiles',
+        'user_reports', 'user_role_audit', 'user_roles', 'user_wallets', 'users',
+        'video_upload_sessions', 'video_verification_windows', 'wallet_transactions', 'wallet_withdrawals',
+        'withdrawal_mobile_upload_sessions'
     ];
 BEGIN
     IF runtime_name = '' OR octet_length(runtime_name) > 63

@@ -5,15 +5,21 @@ import com.secondlife.secondlife.dto.response.ReportEvidenceContent;
 import com.secondlife.secondlife.dto.response.ReportEvidenceMetadataResponse;
 import com.secondlife.secondlife.mapper.VideoUploadMapper;
 import com.secondlife.secondlife.dto.response.ReportEvidenceUploadResponse;
-import com.secondlife.secondlife.exception.*;
+import com.secondlife.secondlife.exception.BadRequestException;
+import com.secondlife.secondlife.exception.ConflictException;
+import com.secondlife.secondlife.exception.ForbiddenException;
+import com.secondlife.secondlife.exception.NotFoundException;
 import org.springframework.beans.factory.annotation.Value;
 import com.secondlife.secondlife.repository.ReportEvidenceRepository;
 import com.secondlife.secondlife.integration.storage.ReportEvidenceStorage;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.*;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 import java.io.IOException;
-import java.util.*;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
 
 @Service("reportEvidenceService")
 public class ReportEvidenceServiceImpl implements ReportEvidenceService {

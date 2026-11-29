@@ -2,12 +2,16 @@ package com.secondlife.secondlife.repository;
 
 import com.secondlife.secondlife.config.JpaRepositoryConfiguration.RefreshOperations;
 import com.secondlife.secondlife.entity.Shipment;
-import org.springframework.data.jpa.repository.*;
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import jakarta.persistence.LockModeType;
 import org.springframework.data.domain.Pageable;
 import java.time.Instant;
-import java.util.*;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
 public interface ShipmentRepository extends JpaRepository<Shipment,UUID>, RefreshOperations {
     @Lock(LockModeType.PESSIMISTIC_WRITE) @Query("select s from Shipment s where s.id=:id")
     Optional<Shipment> findByIdForUpdate(@Param("id") UUID id);

@@ -11,8 +11,12 @@ import com.secondlife.secondlife.dto.response.ReputationResponse;
 import com.secondlife.secondlife.dto.response.SellerReputationData.Event;
 import com.secondlife.secondlife.dto.response.SellerReputationData.State;
 import com.secondlife.secondlife.entity.Order;
-import com.secondlife.secondlife.enums.*;
-import com.secondlife.secondlife.exception.*;
+import com.secondlife.secondlife.enums.EscrowStatus;
+import com.secondlife.secondlife.enums.OrderStatus;
+import com.secondlife.secondlife.exception.BadRequestException;
+import com.secondlife.secondlife.exception.ConflictException;
+import com.secondlife.secondlife.exception.ForbiddenException;
+import com.secondlife.secondlife.exception.NotFoundException;
 import com.secondlife.secondlife.mapper.OrderMapper;
 import com.secondlife.secondlife.mapper.SellerReputationMapper;
 import com.secondlife.secondlife.repository.OrderRepository;
@@ -24,16 +28,22 @@ import com.secondlife.secondlife.service.ReputationCalculator;
 import com.secondlife.secondlife.service.SellerReputationService;
 
 import org.springframework.dao.EmptyResultDataAccessException;
-import org.springframework.data.domain.*;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.*;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
-import java.util.*;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
 
 @Service("sellerReputationService")
 public class SellerReputationServiceImpl implements SellerReputationService {

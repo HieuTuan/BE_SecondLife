@@ -84,10 +84,10 @@ public class OrderReviewServiceImpl implements OrderReviewService {
                 .buyer(order.getBuyer())
                 .seller(order.getSeller())
                 .post(order.getPost())
-                .rating(request.getRating())
-                .comment(request.getComment() != null ? request.getComment().trim() : "")
-                .tags(request.getTags() != null ? request.getTags() : List.of())
-                .photos(request.getPhotos() != null ? request.getPhotos() : List.of())
+                .rating(request.rating())
+                .comment(request.comment() != null ? request.comment().trim() : "")
+                .tags(request.tags() != null ? request.tags() : List.of())
+                .photos(request.photos() != null ? request.photos() : List.of())
                 .editCount(0)
                 .verifiedPurchase(true)
                 .conditionGrade(order.getPost() != null ? order.getPost().getItemCondition() : null)
@@ -121,17 +121,17 @@ public class OrderReviewServiceImpl implements OrderReviewService {
             throw new ConflictException("Bạn chỉ được phép chỉnh sửa đánh giá tối đa 1 lần trong vòng 48 giờ. Đánh giá này đã từng được chỉnh sửa.");
         }
 
-        if (request.getRating() != null) {
-            review.setRating(request.getRating());
+        if (request.rating() != null) {
+            review.setRating(request.rating());
         }
-        if (request.getComment() != null && !request.getComment().trim().isEmpty()) {
-            review.setComment(request.getComment().trim());
+        if (request.comment() != null && !request.comment().trim().isEmpty()) {
+            review.setComment(request.comment().trim());
         }
-        if (request.getTags() != null) {
-            review.setTags(request.getTags());
+        if (request.tags() != null) {
+            review.setTags(request.tags());
         }
-        if (request.getPhotos() != null) {
-            review.setPhotos(request.getPhotos());
+        if (request.photos() != null) {
+            review.setPhotos(request.photos());
         }
         review.setEditCount(review.getEditCount() + 1);
         review.setUpdatedAt(Instant.now());

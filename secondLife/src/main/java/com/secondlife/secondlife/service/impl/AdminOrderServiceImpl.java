@@ -2,7 +2,6 @@ package com.secondlife.secondlife.service.impl;
 
 import com.secondlife.secondlife.dto.response.AdminOrderResponse;
 import com.secondlife.secondlife.dto.response.AdminOrderStatsResponse;
-import com.secondlife.secondlife.entity.InspectionOrder;
 import com.secondlife.secondlife.entity.Order;
 import com.secondlife.secondlife.entity.Post;
 import com.secondlife.secondlife.entity.User;
@@ -10,7 +9,9 @@ import com.secondlife.secondlife.enums.EscrowStatus;
 import com.secondlife.secondlife.enums.OrderStatus;
 import com.secondlife.secondlife.exception.NotFoundException;
 import com.secondlife.secondlife.repository.InspectionOrderRepository;
+import com.secondlife.secondlife.repository.InspectionOrderRepository.LinkedInspectionSummary;
 import com.secondlife.secondlife.repository.OrderRepository;
+import com.secondlife.secondlife.repository.PostRepository;
 import com.secondlife.secondlife.service.AdminOrderService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
@@ -21,8 +22,9 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.util.List;
-import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
@@ -30,6 +32,7 @@ public class AdminOrderServiceImpl implements AdminOrderService {
 
     private final OrderRepository orderRepository;
     private final InspectionOrderRepository inspectionOrderRepository;
+    private final PostRepository postRepository;
 
     @Override
     @Transactional(readOnly = true)
@@ -51,34 +54,20 @@ public class AdminOrderServiceImpl implements AdminOrderService {
             }
         }
 
-        Page<Order> orderPage;
-        try {
-            orderPage = orderRepository.findAdminOrders(status, escrowStatus, searchOrderId, searchKeyword, pageable);
-        } catch (Exception ex) {
-            ex.printStackTrace();
-            throw new com.secondlife.secondlife.exception.BadRequestException("DEBUG: " + ex.getClass().getName() + " - " + ex.getMessage());
+        Page<Order> orderPage = orderRepository.findAdminOrders(
+                status, escrowStatus, searchOrderId, searchKeyword, hasInspection, pageable);
+        if (orderPage.isEmpty()) {
+            return new PageImpl<>(List.of(), orderPage.getPageable(), orderPage.getTotalElements());
         }
 
         List<Order> orders = orderPage.getContent();
-        if (orders.isEmpty()) {
-            return new PageImpl<>(List.of(), pageable, orderPage.getTotalElements());
-        }
-
-        List<AdminOrderResponse> responseList = orders.stream()
-                .map(o -> {
-                    InspectionOrder inspection = null;
-                    try {
-                        inspection = inspectionOrderRepository.findByOrderId(o.getId()).orElse(null);
-                    } catch (Exception ignored) { }
-                    return mapToAdminOrderResponse(o, inspection);
-                })
-                .filter(res -> {
-                    if (hasInspection == null) return true;
-                    return hasInspection ? res.hasInspection() : !res.hasInspection();
-                })
-                .toList();
-
-        return new PageImpl<>(responseList, pageable, orderPage.getTotalElements());
+        // Fetch the image collection only after the database has paged the orders.
+        var postIds = orders.stream().map(order -> order.getPost().getId()).distinct().toList();
+        postRepository.findAllWithImagesByIdIn(postIds);
+        var inspectionByOrder = inspectionOrderRepository
+                .findLatestLinkedInspections(orders.stream().map(Order::getId).toList()).stream()
+                .collect(Collectors.toMap(LinkedInspectionSummary::getOrderId, Function.identity()));
+        return orderPage.map(order -> mapToAdminOrderResponse(order, inspectionByOrder.get(order.getId())));
     }
 
     @Override
@@ -87,22 +76,15 @@ public class AdminOrderServiceImpl implements AdminOrderService {
         Order order = orderRepository.findById(id)
                 .orElseThrow(() -> new NotFoundException("Không tìm thấy đơn hàng với mã " + id));
 
-        Optional<InspectionOrder> linkedInspection = Optional.empty();
-        try {
-            linkedInspection = inspectionOrderRepository.findByOrderId(order.getId());
-        } catch (Exception ignored) { }
-
-        return mapToAdminOrderResponse(order, linkedInspection.orElse(null));
+        var inspections = inspectionOrderRepository.findLatestLinkedInspections(List.of(id));
+        return mapToAdminOrderResponse(order, inspections.isEmpty() ? null : inspections.getFirst());
     }
 
     @Override
     @Transactional(readOnly = true)
     public AdminOrderStatsResponse getAdminOrderStats() {
         var projection = orderRepository.getAdminOrderStats();
-        long withInspectionCount = 0;
-        try {
-            withInspectionCount = inspectionOrderRepository.count();
-        } catch (Exception ignored) { }
+        long withInspectionCount = inspectionOrderRepository.count();
 
         return AdminOrderStatsResponse.builder()
                 .totalOrders(projection != null ? projection.getTotalOrders() : 0)
@@ -119,7 +101,7 @@ public class AdminOrderServiceImpl implements AdminOrderService {
                 .build();
     }
 
-    private AdminOrderResponse mapToAdminOrderResponse(Order order, InspectionOrder inspection) {
+    private AdminOrderResponse mapToAdminOrderResponse(Order order, LinkedInspectionSummary inspection) {
         Post post = order.getPost();
         User buyer = order.getBuyer();
         User seller = order.getSeller();
@@ -180,7 +162,7 @@ public class AdminOrderServiceImpl implements AdminOrderService {
                 .cancellationReasonCode(order.getCancellationReasonCode())
                 .hasInspection(inspection != null)
                 .inspectionOrderId(inspection != null ? inspection.getId() : null)
-                .inspectionStatus(inspection != null && inspection.getStatus() != null ? inspection.getStatus() : null)
+                .inspectionStatus(inspection != null ? inspection.getStatus() : null)
                 .createdAt(order.getCreatedAt())
                 .paidAt(order.getPaidAt())
                 .sellerConfirmedAt(order.getSellerConfirmedAt())

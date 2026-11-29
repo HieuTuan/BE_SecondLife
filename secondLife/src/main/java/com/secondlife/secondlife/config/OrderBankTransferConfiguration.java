@@ -1,5 +1,6 @@
 package com.secondlife.secondlife.config;
-import org.springframework.context.annotation.*;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import java.time.Clock;
 @Configuration(proxyBeanMethods=false)

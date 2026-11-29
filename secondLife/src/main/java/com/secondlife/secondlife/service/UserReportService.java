@@ -7,7 +7,11 @@ import com.secondlife.secondlife.dto.response.ReportResponse;
 import com.secondlife.secondlife.dto.response.SellerOrderDisputeResponse;
 import com.secondlife.secondlife.dto.response.SellerOrderDisputeDetailResponse;
 import java.util.UUID;
-import static com.secondlife.secondlife.dto.request.ReportRequests.*;
+import static com.secondlife.secondlife.dto.request.ReportRequests.Create;
+import static com.secondlife.secondlife.dto.request.ReportRequests.ListingCreate;
+import static com.secondlife.secondlife.dto.request.ReportRequests.Resolve;
+import static com.secondlife.secondlife.dto.request.ReportRequests.Status;
+import static com.secondlife.secondlife.dto.request.ReportRequests.TargetType;
 
 public interface UserReportService {
     ReportResponse createListing(UUID reporterId, UUID postId, ListingCreate request);

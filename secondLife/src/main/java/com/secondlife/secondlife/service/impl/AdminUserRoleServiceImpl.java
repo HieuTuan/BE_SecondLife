@@ -4,13 +4,21 @@ import com.secondlife.secondlife.common.PageResponse;
 import com.secondlife.secondlife.dto.request.ReplaceUserRolesRequest;
 import com.secondlife.secondlife.dto.response.UserRoleAuditResponse;
 import com.secondlife.secondlife.dto.response.UserRolesResponse;
-import com.secondlife.secondlife.entity.*;
+import com.secondlife.secondlife.entity.Permission;
+import com.secondlife.secondlife.entity.Role;
+import com.secondlife.secondlife.entity.User;
+import com.secondlife.secondlife.entity.UserRoleAudit;
 import com.secondlife.secondlife.enums.AccountStatus;
 import com.secondlife.secondlife.enums.RoleCode;
 import com.secondlife.secondlife.enums.SellerVerificationStatus;
-import com.secondlife.secondlife.exception.*;
+import com.secondlife.secondlife.exception.BadRequestException;
+import com.secondlife.secondlife.exception.ConflictException;
+import com.secondlife.secondlife.exception.NotFoundException;
 import com.secondlife.secondlife.mapper.RbacMapper;
-import com.secondlife.secondlife.repository.*;
+import com.secondlife.secondlife.repository.RoleRepository;
+import com.secondlife.secondlife.repository.SellerVerificationRepository;
+import com.secondlife.secondlife.repository.UserRepository;
+import com.secondlife.secondlife.repository.UserRoleAuditRepository;
 import com.secondlife.secondlife.service.AdminUserRoleService;
 import com.secondlife.secondlife.service.TokenService;
 import lombok.RequiredArgsConstructor;
@@ -19,7 +27,12 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
-import java.util.*;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.UUID;
 import java.util.stream.Collectors;
 
 @Service

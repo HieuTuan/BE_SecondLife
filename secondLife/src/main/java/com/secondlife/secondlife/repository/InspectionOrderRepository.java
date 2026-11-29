@@ -129,6 +129,22 @@ public interface InspectionOrderRepository extends JpaRepository<InspectionOrder
 
     Optional<InspectionOrder> findByOrderId(UUID orderId);
 
+    @Query(value = """
+            SELECT DISTINCT ON (i.order_id) i.order_id AS "orderId", i.id, i.status
+            FROM inspection_orders i
+            WHERE i.order_id IN (:orderIds)
+            ORDER BY i.order_id, i.created_at DESC NULLS LAST, i.id DESC
+            """, nativeQuery = true)
+    List<LinkedInspectionSummary> findLatestLinkedInspections(@Param("orderIds") Collection<UUID> orderIds);
+
+    interface LinkedInspectionSummary {
+        UUID getOrderId();
+
+        UUID getId();
+
+        String getStatus();
+    }
+
     Optional<InspectionOrder> findByTamperSealId(String tamperSealId);
 
     @EntityGraph(attributePaths = {"post", "buyer.profile", "seller.profile", "inspector.profile"})

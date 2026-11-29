@@ -181,7 +181,7 @@ public interface OrderRepository extends JpaRepository<Order, UUID>, RefreshOper
     @Query("select o.post.id from Order o where o.id=:id")
     Optional<UUID> findPostId(@Param("id") UUID id);
     Optional<Order> findByBuyerIdAndRequestId(UUID buyerId, UUID requestId);
-    @EntityGraph(attributePaths = {"post", "buyer", "seller", "negotiation"})
+    @EntityGraph(attributePaths = "post")
     Page<Order> findByBuyerId(UUID buyerId, Pageable pageable);
     Page<Order> findByConfirmationDeadlineIsNotNull(Pageable pageable);
     Page<Order> findByConfirmationDeadlineIsNotNullAndStatus(OrderStatus status, Pageable pageable);
@@ -210,7 +210,7 @@ public interface OrderRepository extends JpaRepository<Order, UUID>, RefreshOper
         @Param("cutoff") Instant cutoff,
         @Param("afterDeadline") Instant afterDeadline,
         @Param("afterId") UUID afterId, Pageable page);
-    @EntityGraph(attributePaths = {"post", "buyer", "seller", "negotiation"})
+    @EntityGraph(attributePaths = "post")
     Page<Order> findBySellerId(UUID sellerId, Pageable pageable);
 
     interface DueConfirmationOrder {
@@ -223,12 +223,14 @@ public interface OrderRepository extends JpaRepository<Order, UUID>, RefreshOper
         Instant getDeliveredAt();
     }
 
-    @EntityGraph(attributePaths = {"post", "buyer", "seller"})
+    @EntityGraph(attributePaths = {"post", "buyer.profile", "seller.profile"})
     @Query("""
         select o from Order o
         where (:status is null or o.status = :status)
           and (:escrowStatus is null or o.escrowStatus = :escrowStatus)
-          and (:orderId is null or o.id = :orderId)
+          and (cast(:orderId as uuid) is null or o.id = :orderId)
+          and (cast(:hasInspection as boolean) is null or :hasInspection = case
+               when exists (select i.id from InspectionOrder i where i.order = o) then true else false end)
           and (:search is null or :search = ''
                or lower(o.post.title) like lower(concat('%', :search, '%'))
                or lower(o.buyer.email) like lower(concat('%', :search, '%'))
@@ -241,6 +243,7 @@ public interface OrderRepository extends JpaRepository<Order, UUID>, RefreshOper
         @Param("escrowStatus") EscrowStatus escrowStatus,
         @Param("orderId") UUID orderId,
         @Param("search") String search,
+        @Param("hasInspection") Boolean hasInspection,
         Pageable pageable
     );
 

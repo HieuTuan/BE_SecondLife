@@ -3,7 +3,8 @@ package com.secondlife.secondlife.service.impl;
 import com.secondlife.secondlife.service.OrderAutoReleaseService;
 
 import com.secondlife.secondlife.config.OrderAutoReleaseProperties;
-import com.secondlife.secondlife.enums.*;
+import com.secondlife.secondlife.enums.EscrowStatus;
+import com.secondlife.secondlife.enums.OrderStatus;
 import com.secondlife.secondlife.enums.NotificationType;
 import com.secondlife.secondlife.repository.OrderRepository;
 import com.secondlife.secondlife.service.NotificationService;

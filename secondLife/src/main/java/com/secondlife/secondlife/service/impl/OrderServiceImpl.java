@@ -426,12 +426,14 @@ public class OrderServiceImpl implements OrderService {
     }
 
     @Override
+    @Transactional(readOnly = true)
     public Page<OrderResponseDTO> getBuyerOrders(UUID buyerId, Pageable pageable) {
         Pageable safePageable = PageableUtils.sanitize(pageable, ALLOWED_ORDER_SORT_PROPERTIES, DEFAULT_ORDER_SORT);
         return mapPage(orderRepository.findByBuyerId(buyerId, safePageable));
     }
 
     @Override
+    @Transactional(readOnly = true)
     public Page<OrderResponseDTO> getSellerOrders(UUID sellerId, Pageable pageable) {
         Pageable safePageable = PageableUtils.sanitize(pageable, ALLOWED_ORDER_SORT_PROPERTIES, DEFAULT_ORDER_SORT);
         return mapPage(orderRepository.findBySellerId(sellerId, safePageable));
