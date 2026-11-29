@@ -420,6 +420,31 @@ class LalamoveShipmentServiceTest {
         verify(lala,never()).create(anyMap());verifyNoInteractions(wallets);assertTrue(rows.isEmpty());
         assertEquals(EscrowStatus.HELD,order.getEscrowStatus());assertEquals(new BigDecimal("27000"),quote.getFee());
     }
+    @Test void backgroundSyncKeepsVerifiedProofWhenCarrierOrderIsStillPickedUp() {
+        var shipment = booked();
+        Instant proofAt = Instant.now().minusSeconds(10);
+        event(shipment, "pickup-before-proof", "PICKED_UP", proofAt.minusSeconds(10));
+        when(shipments.tryLockLalamoveStatusPolling()).thenReturn(true);
+        when(shipments.findDueLalamoveStatusCheck(any(), any())).thenReturn(Optional.of(shipment));
+        when(lala.detail(shipment.getOrderCode())).thenReturn(mapper.valueToTree(Map.of(
+                "order_code", shipment.getOrderCode(), "status", "PICKED_UP",
+                "pod_status", "SIGNED", "delivered_at", proofAt.toString())));
+
+        service.pollNextLalamoveShipment();
+
+        assertEquals("SIGNED", shipment.getProofOfDeliveryStatus());
+        assertEquals(proofAt, shipment.getProofOfDeliveryAt());
+        assertNull(shipment.getDeliveredAt());
+        assertEquals(OrderStatus.SHIPPED, order.getStatus());
+        assertEquals(EscrowStatus.HELD, order.getEscrowStatus());
+
+        event(shipment, "completion-after-proof", "COMPLETED", proofAt.plusSeconds(5));
+        assertEquals("DELIVERED", shipment.getStatus());
+        assertEquals(OrderStatus.DELIVERED, order.getStatus());
+        assertEquals(EscrowStatus.HELD, order.getEscrowStatus());
+        verifyNoInteractions(wallets);
+    }
+
     @Test void pickedAndCompletedUpdateBusinessOrderWithoutSettlement() {
         var s=booked(); var time=Instant.now(); event(s,"a","ON_GOING",time); assertEquals(OrderStatus.PROCESSING,order.getStatus());
         event(s,"b","PICKED_UP",time.plusSeconds(1)); assertEquals(OrderStatus.SHIPPED,order.getStatus());

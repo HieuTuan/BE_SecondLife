@@ -312,7 +312,9 @@ public class LalamoveShippingProvider implements ShippingProvider {
         JsonNode stops = data.path("stops");
         if (stops.isArray() && stops.size() >= 2) {
             JsonNode pod = stops.get(stops.size() - 1).path("POD");
-            if (Set.of("DELIVERED", "SIGNED").contains(pod.path("status").asText())) {
+            String podStatus = pod.path("status").asText();
+            if (Set.of("DELIVERED", "SIGNED").contains(podStatus)) {
+                result.put("pod_status", podStatus);
                 String image = pod.path("image").asText();
                 if (!image.isBlank() && safeHttps(image)) result.put("pod_url", image);
                 if (pod.path("deliveredAt").isString()) {

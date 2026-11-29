@@ -152,6 +152,10 @@ public class ShipmentServiceImpl implements ShipmentService {
 
     private record Prepared(UUID id, boolean submit) {}
 
+    private static final int LALAMOVE_POLL_SPACING_SECONDS = 3;
+    private static final int LALAMOVE_RECHECK_SECONDS = 30;
+    private static final int LALAMOVE_DETAIL_RETENTION_DAYS = 60;
+    private static final List<String> LALAMOVE_ACTIVE_STATUSES = List.of("ASSIGNING_DRIVER", "ON_GOING", "PICKED_UP");
     private static final Set<String> LALAMOVE_STATUSES=Set.of("ASSIGNING_DRIVER","ON_GOING","PICKED_UP","COMPLETED","CANCELED","REJECTED","EXPIRED");
 
     public ShipmentResponse createForOrder(UUID actor,boolean staff,UUID orderId,CreateShipmentRequest request) {
@@ -918,6 +922,54 @@ public class ShipmentServiceImpl implements ShipmentService {
     }
 
     @Override
+    public void pollNextLalamoveShipment() {
+        var transaction = new TransactionTemplate(transactions);
+        var check = transaction.execute(tx -> claimLalamoveStatusCheck(Instant.now()));
+        if (check == null) return;
+
+        // Release the booking/row locks before calling the carrier so a webhook can commit immediately.
+        var detail = carrier("LALAMOVE").detail(check.orderCode());
+        if (!check.orderCode().equals(detail.path("order_code").asText())) {
+            throw new ShippingProviderException("Lalamove detail does not match the shipment");
+        }
+        transaction.executeWithoutResult(tx -> {
+            var shipment = lock(check.shipmentId());
+            if (!check.orderCode().equals(shipment.getOrderCode())
+                    || !Objects.equals(check.updatedAt(), shipment.getUpdatedAt())
+                    || !isActiveLalamoveShipment(shipment)) return;
+            String status = detail.path("status").asText();
+            int activeRank = LALAMOVE_ACTIVE_STATUSES.indexOf(status);
+            int currentRank = shipment.getProviderStatus() == null ? -1
+                    : LALAMOVE_ACTIVE_STATUSES.indexOf(shipment.getProviderStatus());
+            if (activeRank >= 0 && activeRank <= currentRank) {
+                recordLalamoveDeliveryProof(shipment, detail);
+                return;
+            }
+            if ("COMPLETED".equals(status) && awaitsFinalReturnFee(shipment) && !detail.hasNonNull("total_fee")) return;
+            reconcileLalamove(shipment, detail);
+        });
+    }
+
+    private LalamoveStatusCheck claimLalamoveStatusCheck(Instant now) {
+        if (!shipments.tryLockLalamoveStatusPolling()
+                || shipments.existsByLalamoveStatusCheckedAtAfter(now.minusSeconds(LALAMOVE_POLL_SPACING_SECONDS))) return null;
+        return shipments.findDueLalamoveStatusCheck(now.minus(LALAMOVE_DETAIL_RETENTION_DAYS, ChronoUnit.DAYS),
+                        now.minusSeconds(LALAMOVE_RECHECK_SECONDS))
+                .map(shipment -> {
+                    shipment.setLalamoveStatusCheckedAt(now);
+                    shipments.save(shipment);
+                    return new LalamoveStatusCheck(shipment.getId(), shipment.getOrderCode(), shipment.getUpdatedAt());
+                }).orElse(null);
+    }
+
+    private record LalamoveStatusCheck(UUID shipmentId, String orderCode, Instant updatedAt) {}
+
+    private boolean isActiveLalamoveShipment(Shipment shipment) {
+        return "LALAMOVE".equals(shipment.getProvider())
+                && Set.of("READY_TO_PICK", "ASSIGNED", "PICKED").contains(shipment.getStatus());
+    }
+
+    @Override
     public void receiveLalamove(JsonNode body) {
         String code = body.path("order_code").asText();
         var transaction = new TransactionTemplate(transactions);
@@ -949,8 +1001,13 @@ public class ShipmentServiceImpl implements ShipmentService {
             throw new BadRequestException("Unknown Lalamove status");
         }
 
-        boolean reconciled = shipment.getLastReconciledAt() != null && !time.isAfter(shipment.getLastReconciledAt());
-        boolean olderStatus = shipment.getLastEventAt() != null && time.isBefore(shipment.getLastEventAt());
+        // The order detail endpoint can lag behind an authenticated completion webhook.
+        boolean confirmsDelivery = isActiveLalamoveShipment(shipment)
+                && "ORDER_STATUS_CHANGED".equals(type) && "COMPLETED".equals(status);
+        boolean reconciled = !confirmsDelivery && shipment.getLastReconciledAt() != null
+                && !time.isAfter(shipment.getLastReconciledAt());
+        boolean olderStatus = !confirmsDelivery && shipment.getLastEventAt() != null
+                && time.isBefore(shipment.getLastEventAt());
         var fee = body.get("fee");
         boolean currentFee = fee != null && !fee.isNull()
                 && (shipment.getLastFeeEventAt() == null || !time.isBefore(shipment.getLastFeeEventAt()));
@@ -976,12 +1033,16 @@ public class ShipmentServiceImpl implements ShipmentService {
                 && (isFailedLalamoveBooking(shipment) || "CANCELLED".equals(shipment.getStatus()))) {
             freeze(shipment);
         }
+        if (!body.hasNonNull("replacement_order_code")) recordLalamoveDeliveryProof(shipment, body);
         if (reconciled) return false;
         if (body.hasNonNull("replacement_order_code")) {
             String replacement = body.path("replacement_order_code").asText();
             var detail = carrier("LALAMOVE").detail(replacement);
             requireLalamoveReference(shipment, detail, replacement);
             shipment.setOrderCode(replacement);
+            shipment.setProofOfDeliveryStatus(null);
+            shipment.setProofOfDeliveryAt(null);
+            shipment.setPodUrl(null);
             reconcileLalamove(shipment, detail);
             return false;
         }
@@ -1053,6 +1114,7 @@ public class ShipmentServiceImpl implements ShipmentService {
         if (!LALAMOVE_STATUSES.contains(status)) throw new ShippingProviderException("Unknown Lalamove shipment status");
         Instant observedAt=Instant.now();
         applyFeeAndEta(shipment,data); applyCarrierLinks(shipment,data);
+        recordLalamoveDeliveryProof(shipment, data);
         Instant delivered=parseProviderTime(data.get("delivered_at"));
         BigDecimal observedFee = data.hasNonNull("total_fee") ? shipment.getActualFee() : null;
         applyLalamoveStatus(shipment,status,delivered!=null?delivered:observedAt,observedFee);
@@ -1063,6 +1125,37 @@ public class ShipmentServiceImpl implements ShipmentService {
         var event=new ShipmentEvent(); event.setShipmentId(shipment.getId()); event.setEventKey(listingFingerprint.sha256("LALAMOVE|sync|"+shipment.getId()+"|"+observedAt));
         event.setType("RECONCILIATION"); event.setStatus(status); event.setOccurredAt(observedAt); event.setPayload(mapper.writeValueAsString(data)); events.save(event);
     }
+    private void recordLalamoveDeliveryProof(Shipment shipment, JsonNode data) {
+        if (!isActiveLalamoveShipment(shipment)) return;
+        String proofStatus = data.path("pod_status").asText();
+        if (!Set.of("SIGNED", "DELIVERED").contains(proofStatus)) return;
+
+        Instant proofAt = parseProviderTime(data.hasNonNull("pod_delivered_at")
+                ? data.get("pod_delivered_at") : data.get("delivered_at"));
+        Instant now = Instant.now();
+        if (proofAt == null || proofAt.isAfter(now)) return;
+        Instant previous = shipment.getProofOfDeliveryAt();
+        boolean signatureAdded = "SIGNED".equals(proofStatus) && !"SIGNED".equals(shipment.getProofOfDeliveryStatus());
+        if (previous != null && (proofAt.isBefore(previous) || (proofAt.equals(previous) && !signatureAdded))) return;
+
+        shipment.setProofOfDeliveryStatus(proofStatus);
+        shipment.setProofOfDeliveryAt(proofAt);
+        if (data.path("pod_url").asText().startsWith("https://")) shipment.setPodUrl(data.path("pod_url").asText());
+        shipment.setUpdatedAt(now);
+        shipments.save(shipment);
+
+        if (previous == null && !"COMPLETED".equals(data.path("status").asText()) && notificationService != null) {
+            String title = "Lalamove đã ghi nhận bằng chứng giao hàng";
+            String message = "Đang chờ Lalamove xác nhận hoàn tất vận đơn.";
+            notificationService.notifyInApp(shipment.getSellerId(), title, message, NotificationType.SHIPPING,
+                    shipment.getId(), "SHIPMENT", "/seller/orders");
+            if (shipment.getBuyerId() != null && !shipment.getBuyerId().equals(shipment.getSellerId())) {
+                notificationService.notifyInApp(shipment.getBuyerId(), title, message, NotificationType.SHIPPING,
+                        shipment.getId(), "SHIPMENT", "/buyer/orders");
+            }
+        }
+    }
+
     private void requireLalamoveReference(Shipment shipment,JsonNode data,String code) {
         if (!code.equals(data.path("order_code").asText()) || !shipment.getClientOrderCode().equals(data.path("raw").path("metadata").path("secondlifeClientOrderCode").asText()))
             throw new ConflictException("Carrier order does not contain this shipment's verified client reference");
@@ -1083,7 +1176,8 @@ public class ShipmentServiceImpl implements ShipmentService {
             return;
         }
         shipment.setProviderStatus(status); shipment.setStatus(canonicalLalamove(status)); shipment.setLastEventAt(time); shipment.setLastError(null);
-        if ("COMPLETED".equals(status) && shipment.getDeliveredAt()==null) shipment.setDeliveredAt(time);
+        boolean newlyDelivered = "COMPLETED".equals(status) && shipment.getDeliveredAt() == null;
+        if (newlyDelivered) shipment.setDeliveredAt(time);
 
         if (shipment.getOrderId()!=null) {
             var order=orders.findByIdForUpdate(shipment.getOrderId()).orElseThrow();
@@ -1143,11 +1237,22 @@ public class ShipmentServiceImpl implements ShipmentService {
         }
 
         if (shipment.getInspectionOrderId() != null) {
-            applyLalamoveInspectionStatus(shipment, status, observedFee);
+            applyLalamoveInspectionStatus(shipment, status, observedFee, newlyDelivered);
+        }
+        if (newlyDelivered && !toBuyer && notificationService != null) {
+            String message = "SELLER_TO_CENTER".equals(shipment.getLeg())
+                    ? "Lalamove đã giao kiện hàng đến trung tâm kiểm định."
+                    : "Lalamove đã giao hàng hoàn về người bán.";
+            notificationService.notifyInApp(shipment.getSellerId(), "Vận đơn đã giao thành công", message,
+                    NotificationType.SHIPPING, shipment.getId(), "SHIPMENT", "/seller/orders");
+            if (shipment.getBuyerId() != null && !shipment.getBuyerId().equals(shipment.getSellerId())) {
+                notificationService.notifyInApp(shipment.getBuyerId(), "Vận đơn đã giao thành công", message,
+                        NotificationType.SHIPPING, shipment.getId(), "SHIPMENT", "/buyer/orders");
+            }
         }
     }
 
-    private void applyLalamoveInspectionStatus(Shipment shipment, String status, BigDecimal observedFee) {
+    private void applyLalamoveInspectionStatus(Shipment shipment, String status, BigDecimal observedFee, boolean newlyDelivered) {
         var inspectionOpt = inspections.findByIdForUpdate(shipment.getInspectionOrderId());
         if (inspectionOpt.isEmpty()) return;
         var inspection = inspectionOpt.get();
@@ -1239,6 +1344,11 @@ public class ShipmentServiceImpl implements ShipmentService {
             }
         }
         inspections.save(inspection);
+        if (newlyDelivered && notificationService != null && inspection.getInspectionCenter() != null) {
+            notificationService.notifyInApp(inspection.getInspectionCenter().getId(), "Vận đơn đã giao thành công",
+                    "Lalamove đã xác nhận giao thành công cho đơn kiểm định #" + inspection.getId(),
+                    NotificationType.SHIPPING, inspection.getId(), "INSPECTION_ORDER", "/inspection-center/orders");
+        }
     }
 
     private boolean awaitsFinalReturnFee(Shipment shipment) {
