@@ -56,6 +56,15 @@ public class UserPolicyAcceptance {
     @Column(name = "context", nullable = false, length = 30)
     private PolicyAcceptanceContext context;
 
+    @Column(name = "accepted_roles", length = 255)
+    private String acceptedRoles;
+
+    @Column(name = "locale", nullable = false, length = 10)
+    private String locale = "vi";
+
+    @Column(name = "content_hash", length = 64)
+    private String contentHash;
+
     @PrePersist
     void onCreate() {
         Instant now = Instant.now();
@@ -67,6 +76,9 @@ public class UserPolicyAcceptance {
         }
         if (this.lastConfirmedAt == null) {
             this.lastConfirmedAt = this.firstAcceptedAt;
+        }
+        if (this.locale == null || this.locale.isBlank()) {
+            this.locale = "vi";
         }
     }
 }

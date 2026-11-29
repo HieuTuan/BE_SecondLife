@@ -6,7 +6,8 @@ public enum PolicyAcceptanceContext {
     REGISTER,
     LOGIN,
     GOOGLE_LOGIN,
-    POLICY_UPDATE;
+    POLICY_UPDATE,
+    SELLER_ONBOARDING;
 
     public static PolicyAcceptanceContext fromNullable(String raw, PolicyAcceptanceContext fallback) {
         if (raw == null || raw.isBlank()) {

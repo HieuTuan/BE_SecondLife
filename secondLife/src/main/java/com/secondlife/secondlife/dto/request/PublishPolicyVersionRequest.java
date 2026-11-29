@@ -1,5 +1,6 @@
 package com.secondlife.secondlife.dto.request;
 
+import com.secondlife.secondlife.enums.PolicyAudience;
 import com.secondlife.secondlife.enums.PolicyType;
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.NotBlank;
@@ -26,5 +27,29 @@ public record PublishPolicyVersionRequest(
         Instant effectiveAt,
 
         @Schema(description = "Whether existing users must re-accept this version (defaults to true)")
-        Boolean requiresReacceptance
-) {}
+        Boolean requiresReacceptance,
+
+        @Schema(description = "Target audience (defaults to ALL_USERS)")
+        PolicyAudience audience,
+
+        @Size(max = 10, message = "Language must not exceed 10 characters")
+        @Schema(description = "Policy language (defaults to vi)")
+        String language,
+
+        @Schema(description = "Whether acceptance is mandatory (defaults to true)")
+        Boolean mandatoryAcceptance,
+
+        @Schema(description = "Optional summary of changes")
+        String changeSummary
+) {
+    public PublishPolicyVersionRequest(
+            PolicyType policyType,
+            String title,
+            String version,
+            String contentMarkdown,
+            Instant effectiveAt,
+            Boolean requiresReacceptance
+    ) {
+        this(policyType, title, version, contentMarkdown, effectiveAt, requiresReacceptance, null, null, null, null);
+    }
+}

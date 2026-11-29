@@ -4,7 +4,9 @@ import com.secondlife.secondlife.security.handler.RestAccessDeniedHandler;
 import com.secondlife.secondlife.security.handler.RestAuthenticationEntryPoint;
 import com.secondlife.secondlife.security.jwt.JwtAuthenticationFilter;
 import com.secondlife.secondlife.security.filter.InspectionSealRateLimitingFilter;
+import com.secondlife.secondlife.security.filter.PolicyConsentEnforcementFilter;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -36,6 +38,7 @@ public class SecurityConfig {
 
     private final JwtAuthenticationFilter jwtAuthenticationFilter;
     private final InspectionSealRateLimitingFilter sealRateLimitingFilter;
+    private final ObjectProvider<PolicyConsentEnforcementFilter> policyConsentEnforcementFilterProvider;
     private final RestAuthenticationEntryPoint authenticationEntryPoint;
     private final RestAccessDeniedHandler accessDeniedHandler;
     private final CorsProperties corsProperties;
@@ -90,10 +93,19 @@ public class SecurityConfig {
                         .access(AuthorizationManagers.allOf(
                                 AuthorityAuthorizationManager.hasRole("ADMIN"),
                                 AuthorityAuthorizationManager.hasAuthority("ADMIN_RBAC_MANAGE")))
+                        .requestMatchers("/api/v1/admin/policies", "/api/v1/admin/policies/**")
+                        .access(AuthorizationManagers.allOf(
+                                AuthorityAuthorizationManager.hasRole("ADMIN"),
+                                AuthorityAuthorizationManager.hasAuthority("ADMIN_CONFIG_MANAGE")))
                         .anyRequest().authenticated()
                 )
                 .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class)
                 .addFilterBefore(sealRateLimitingFilter, JwtAuthenticationFilter.class);
+
+        PolicyConsentEnforcementFilter policyFilter = policyConsentEnforcementFilterProvider.getIfAvailable();
+        if (policyFilter != null) {
+            http.addFilterAfter(policyFilter, JwtAuthenticationFilter.class);
+        }
 
         return http.build();
     }

@@ -5,16 +5,19 @@ import com.secondlife.secondlife.dto.request.PublishPolicyVersionRequest;
 import com.secondlife.secondlife.dto.response.PolicyAcceptanceStatusResponse;
 import com.secondlife.secondlife.dto.response.PolicyVersionResponse;
 import com.secondlife.secondlife.entity.PolicyVersion;
+import com.secondlife.secondlife.entity.PolicyVersionAudit;
 import com.secondlife.secondlife.entity.User;
 import com.secondlife.secondlife.entity.UserPolicyAcceptance;
 import com.secondlife.secondlife.entity.UserPolicyAcceptanceEvent;
 import com.secondlife.secondlife.enums.AccountStatus;
 import com.secondlife.secondlife.enums.PolicyAcceptanceContext;
 import com.secondlife.secondlife.enums.PolicyAcceptanceSource;
+import com.secondlife.secondlife.enums.PolicyAudience;
 import com.secondlife.secondlife.enums.PolicyType;
 import com.secondlife.secondlife.enums.PolicyVersionStatus;
 import com.secondlife.secondlife.exception.ConflictException;
 import com.secondlife.secondlife.exception.InvalidRequestFieldException;
+import com.secondlife.secondlife.repository.PolicyVersionAuditRepository;
 import com.secondlife.secondlife.repository.PolicyVersionRepository;
 import com.secondlife.secondlife.repository.UserPolicyAcceptanceEventRepository;
 import com.secondlife.secondlife.repository.UserPolicyAcceptanceRepository;
@@ -32,6 +35,7 @@ import java.lang.reflect.Field;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -46,6 +50,7 @@ class PolicyServiceTest {
     @Mock private UserPolicyAcceptanceRepository acceptanceRepository;
     @Mock private UserPolicyAcceptanceEventRepository eventRepository;
     @Mock private UserRepository userRepository;
+    @Mock private PolicyVersionAuditRepository auditRepository;
 
     @InjectMocks
     private PolicyServiceImpl policyService;
@@ -59,12 +64,15 @@ class PolicyServiceTest {
         activeV1 = new PolicyVersion();
         activeV1.setId(UUID.randomUUID());
         activeV1.setPolicyType(PolicyType.TERMS_OF_SERVICE);
+        activeV1.setAudience(PolicyAudience.ALL_USERS);
+        activeV1.setLanguage("vi");
         activeV1.setTitle("Điều khoản sử dụng và Quy chế hoạt động SecondLife");
         activeV1.setVersion("1.0.0");
         activeV1.setContentMarkdown("# Điều khoản sử dụng");
         activeV1.setContentHash(PolicyServiceImpl.sha256Hex("# Điều khoản sử dụng"));
         activeV1.setStatus(PolicyVersionStatus.ACTIVE);
         activeV1.setRequiresReacceptance(true);
+        activeV1.setMandatoryAcceptance(true);
         activeV1.setPublishedAt(Instant.now());
 
         userId = UUID.randomUUID();
@@ -94,7 +102,8 @@ class PolicyServiceTest {
 
     @Test
     void validateExplicitAcceptance_WhenVersionOutdated_ShouldThrow409Conflict() {
-        when(policyVersionRepository.findByPolicyTypeAndStatus(PolicyType.TERMS_OF_SERVICE, PolicyVersionStatus.ACTIVE))
+        when(policyVersionRepository.findByPolicyTypeAndAudienceAndLanguageAndStatus(
+                PolicyType.TERMS_OF_SERVICE, PolicyAudience.ALL_USERS, "vi", PolicyVersionStatus.ACTIVE))
                 .thenReturn(Optional.of(activeV1));
 
         UUID outdatedId = UUID.randomUUID();
@@ -107,7 +116,8 @@ class PolicyServiceTest {
 
     @Test
     void validateExplicitAcceptance_WhenValid_ShouldReturnActivePolicy() {
-        when(policyVersionRepository.findByPolicyTypeAndStatus(PolicyType.TERMS_OF_SERVICE, PolicyVersionStatus.ACTIVE))
+        when(policyVersionRepository.findByPolicyTypeAndAudienceAndLanguageAndStatus(
+                PolicyType.TERMS_OF_SERVICE, PolicyAudience.ALL_USERS, "vi", PolicyVersionStatus.ACTIVE))
                 .thenReturn(Optional.of(activeV1));
 
         PolicyVersion result = policyService.validateExplicitAcceptance(true, activeV1.getId(), PolicyType.TERMS_OF_SERVICE);
@@ -140,8 +150,12 @@ class PolicyServiceTest {
 
     @Test
     void getAcceptanceStatus_WhenOldUserNeverAccepted_ShouldRequireAcceptance() {
-        when(policyVersionRepository.findByPolicyTypeAndStatus(PolicyType.TERMS_OF_SERVICE, PolicyVersionStatus.ACTIVE))
+        when(policyVersionRepository.findByPolicyTypeAndAudienceAndLanguageAndStatus(
+                PolicyType.TERMS_OF_SERVICE, PolicyAudience.ALL_USERS, "vi", PolicyVersionStatus.ACTIVE))
                 .thenReturn(Optional.of(activeV1));
+        when(acceptanceRepository.findHistoryByUserIdAndScope(
+                userId, PolicyType.TERMS_OF_SERVICE, PolicyAudience.ALL_USERS, "vi"))
+                .thenReturn(List.of());
         when(acceptanceRepository.findHistoryByUserIdAndPolicyType(userId, PolicyType.TERMS_OF_SERVICE))
                 .thenReturn(List.of());
 
@@ -155,20 +169,24 @@ class PolicyServiceTest {
 
     @Test
     void getAcceptanceStatus_WhenAcceptedOldVersionOnly_ShouldRequireReacceptance() {
-        PolicyVersion archivedV0 = new PolicyVersion();
-        archivedV0.setId(UUID.randomUUID());
-        archivedV0.setPolicyType(PolicyType.TERMS_OF_SERVICE);
-        archivedV0.setVersion("0.9.0");
-        archivedV0.setStatus(PolicyVersionStatus.ARCHIVED);
+        PolicyVersion supersededV0 = new PolicyVersion();
+        supersededV0.setId(UUID.randomUUID());
+        supersededV0.setPolicyType(PolicyType.TERMS_OF_SERVICE);
+        supersededV0.setAudience(PolicyAudience.ALL_USERS);
+        supersededV0.setLanguage("vi");
+        supersededV0.setVersion("0.9.0");
+        supersededV0.setStatus(PolicyVersionStatus.SUPERSEDED);
 
         UserPolicyAcceptance oldAcc = new UserPolicyAcceptance();
         oldAcc.setUser(user);
-        oldAcc.setPolicyVersion(archivedV0);
+        oldAcc.setPolicyVersion(supersededV0);
         oldAcc.setFirstAcceptedAt(Instant.now().minusSeconds(3600));
 
-        when(policyVersionRepository.findByPolicyTypeAndStatus(PolicyType.TERMS_OF_SERVICE, PolicyVersionStatus.ACTIVE))
+        when(policyVersionRepository.findByPolicyTypeAndAudienceAndLanguageAndStatus(
+                PolicyType.TERMS_OF_SERVICE, PolicyAudience.ALL_USERS, "vi", PolicyVersionStatus.ACTIVE))
                 .thenReturn(Optional.of(activeV1));
-        when(acceptanceRepository.findHistoryByUserIdAndPolicyType(userId, PolicyType.TERMS_OF_SERVICE))
+        when(acceptanceRepository.findHistoryByUserIdAndScope(
+                userId, PolicyType.TERMS_OF_SERVICE, PolicyAudience.ALL_USERS, "vi"))
                 .thenReturn(List.of(oldAcc));
 
         PolicyAcceptanceStatusResponse status = policyService.getAcceptanceStatus(userId, PolicyType.TERMS_OF_SERVICE);
@@ -180,9 +198,8 @@ class PolicyServiceTest {
 
     @Test
     void acceptCurrentPolicy_WhenValid_ShouldRecordAndReturnAcceptedStatus() {
-        when(policyVersionRepository.findByPolicyTypeAndStatus(PolicyType.TERMS_OF_SERVICE, PolicyVersionStatus.ACTIVE))
-                .thenReturn(Optional.of(activeV1));
-        when(userRepository.findById(userId)).thenReturn(Optional.of(user));
+        when(policyVersionRepository.findById(activeV1.getId())).thenReturn(Optional.of(activeV1));
+        when(userRepository.findByIdWithAuthorities(userId)).thenReturn(Optional.of(user));
         when(acceptanceRepository.findByUserIdAndPolicyVersionId(userId, activeV1.getId()))
                 .thenReturn(Optional.empty());
         when(eventRepository.existsByUserIdAndPolicyVersionIdAndContextAndAcceptedAtAfter(
@@ -194,7 +211,8 @@ class PolicyServiceTest {
         savedAcc.setPolicyVersion(activeV1);
         savedAcc.setFirstAcceptedAt(Instant.now());
         savedAcc.setLastConfirmedAt(Instant.now());
-        when(acceptanceRepository.findHistoryByUserIdAndPolicyType(userId, PolicyType.TERMS_OF_SERVICE))
+        when(acceptanceRepository.findHistoryByUserIdAndScope(
+                userId, PolicyType.TERMS_OF_SERVICE, PolicyAudience.ALL_USERS, "vi"))
                 .thenReturn(List.of(savedAcc));
 
         PolicyAcceptanceStatusResponse status = policyService.acceptCurrentPolicy(
@@ -209,10 +227,12 @@ class PolicyServiceTest {
     }
 
     @Test
-    void publishNewVersion_ShouldArchiveOldVersionAndKeepHistory() {
-        when(policyVersionRepository.existsByPolicyTypeAndVersion(PolicyType.TERMS_OF_SERVICE, "2.0.0"))
+    void publishNewVersion_ShouldSupersedeOldVersionAndKeepHistory() {
+        when(policyVersionRepository.existsByPolicyTypeAndAudienceAndLanguageAndVersion(
+                PolicyType.TERMS_OF_SERVICE, PolicyAudience.ALL_USERS, "vi", "2.0.0"))
                 .thenReturn(false);
-        when(policyVersionRepository.findByPolicyTypeAndStatus(PolicyType.TERMS_OF_SERVICE, PolicyVersionStatus.ACTIVE))
+        when(policyVersionRepository.findByPolicyTypeAndAudienceAndLanguageAndStatus(
+                PolicyType.TERMS_OF_SERVICE, PolicyAudience.ALL_USERS, "vi", PolicyVersionStatus.ACTIVE))
                 .thenReturn(Optional.of(activeV1));
         when(policyVersionRepository.save(any(PolicyVersion.class))).thenAnswer(inv -> {
             PolicyVersion p = inv.getArgument(0);
@@ -229,15 +249,51 @@ class PolicyServiceTest {
                 true
         ));
 
-        assertEquals(PolicyVersionStatus.ARCHIVED, activeV1.getStatus());
+        assertEquals(PolicyVersionStatus.SUPERSEDED, activeV1.getStatus());
         assertEquals("2.0.0", published.version());
         assertEquals(PolicyVersionStatus.ACTIVE, published.status());
         assertEquals(PolicyServiceImpl.sha256Hex("# Nội dung phiên bản 2.0.0"), published.contentHash());
         verify(policyVersionRepository).saveAndFlush(activeV1);
+        verify(auditRepository, times(2)).save(any(PolicyVersionAudit.class));
 
         ArgumentCaptor<PolicyVersion> captor = ArgumentCaptor.forClass(PolicyVersion.class);
         verify(policyVersionRepository).save(captor.capture());
         assertEquals("2.0.0", captor.getValue().getVersion());
+    }
+
+    @Test
+    void getPublishedPolicyVersion_ShouldRetrieveSupersededAndArchivedVersions() {
+        PolicyVersion superseded = new PolicyVersion();
+        superseded.setId(UUID.randomUUID());
+        superseded.setPolicyType(PolicyType.TERMS_OF_SERVICE);
+        superseded.setAudience(PolicyAudience.ALL_USERS);
+        superseded.setLanguage("vi");
+        superseded.setTitle("Old v1");
+        superseded.setVersion("1.0.0");
+        superseded.setContentMarkdown("# v1");
+        superseded.setContentHash(PolicyServiceImpl.sha256Hex("# v1"));
+        superseded.setStatus(PolicyVersionStatus.SUPERSEDED);
+
+        PolicyVersion archived = new PolicyVersion();
+        archived.setId(UUID.randomUUID());
+        archived.setPolicyType(PolicyType.SELLER_TERMS);
+        archived.setAudience(PolicyAudience.SELLER);
+        archived.setLanguage("vi");
+        archived.setTitle("Archived Seller v1");
+        archived.setVersion("1.0.0");
+        archived.setContentMarkdown("# Seller v1");
+        archived.setContentHash(PolicyServiceImpl.sha256Hex("# Seller v1"));
+        archived.setStatus(PolicyVersionStatus.ARCHIVED);
+
+        Set<PolicyVersionStatus> publishedStatuses = Set.of(
+                PolicyVersionStatus.ACTIVE, PolicyVersionStatus.SUPERSEDED, PolicyVersionStatus.ARCHIVED);
+        when(policyVersionRepository.findByIdAndStatusIn(superseded.getId(), publishedStatuses))
+                .thenReturn(Optional.of(superseded));
+        when(policyVersionRepository.findByIdAndStatusIn(archived.getId(), publishedStatuses))
+                .thenReturn(Optional.of(archived));
+
+        assertEquals(PolicyVersionStatus.SUPERSEDED, policyService.getPublishedPolicyVersion(superseded.getId()).status());
+        assertEquals(PolicyVersionStatus.ARCHIVED, policyService.getPublishedPolicyVersion(archived.getId()).status());
     }
 
     @Test
@@ -251,6 +307,9 @@ class PolicyServiceTest {
         verify(policyVersionRepository).saveAndFlush(captor.capture());
         PolicyVersion seeded = captor.getValue();
         assertEquals("1.0.0", seeded.getVersion());
+        assertEquals(PolicyAudience.ALL_USERS, seeded.getAudience());
+        assertEquals("vi", seeded.getLanguage());
+        assertTrue(seeded.isMandatoryAcceptance());
         assertEquals(PolicyVersionStatus.ACTIVE, seeded.getStatus());
         assertNull(seeded.getEffectiveAt());
         assertTrue(seeded.getContentMarkdown().contains("ĐIỀU 1."));

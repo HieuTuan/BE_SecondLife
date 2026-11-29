@@ -111,4 +111,15 @@ public interface UserRepository extends JpaRepository<User, UUID>, JpaSpecificat
                 OR (bool_or(r.code='ADMIN') AND bool_or(p.code='ADMIN_RBAC_MANAGE'))
             """, nativeQuery = true)
     List<UUID> findEligibleReviewers(@Param("reporterId") UUID reporterId, @Param("sellerId") UUID sellerId);
+
+    @EntityGraph(attributePaths = {"profile", "userRoles.role"})
+    @Query("""
+            SELECT DISTINCT u FROM User u
+            JOIN u.userRoles ur
+            JOIN ur.role r
+            WHERE u.accountStatus = 'ACTIVE'
+              AND r.code IN :roleCodes
+            ORDER BY u.createdAt DESC
+            """)
+    List<User> findActiveUsersByRoleCodes(@Param("roleCodes") Collection<String> roleCodes);
 }

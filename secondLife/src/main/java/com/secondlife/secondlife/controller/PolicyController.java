@@ -2,9 +2,11 @@ package com.secondlife.secondlife.controller;
 
 import com.secondlife.secondlife.common.ApiResponse;
 import com.secondlife.secondlife.dto.request.AcceptPolicyRequest;
+import com.secondlife.secondlife.dto.response.PendingPoliciesResponse;
 import com.secondlife.secondlife.dto.response.PolicyAcceptanceStatusResponse;
 import com.secondlife.secondlife.dto.response.PolicyVersionResponse;
 import com.secondlife.secondlife.dto.response.PolicyVersionSummaryResponse;
+import com.secondlife.secondlife.enums.PolicyAudience;
 import com.secondlife.secondlife.enums.PolicyType;
 import com.secondlife.secondlife.security.CurrentUserProvider;
 import com.secondlife.secondlife.security.userdetails.CustomUserDetails;
@@ -38,22 +40,32 @@ public class PolicyController {
     @GetMapping("/current")
     @Operation(summary = "Get the currently active policy document (public)")
     public ResponseEntity<ApiResponse<PolicyVersionResponse>> getCurrentPolicy(
-            @RequestParam(defaultValue = "TERMS_OF_SERVICE") PolicyType type
+            @RequestParam(defaultValue = "TERMS_OF_SERVICE") PolicyType type,
+            @RequestParam(required = false) PolicyAudience audience,
+            @RequestParam(required = false) String language
     ) {
+        PolicyVersionResponse response = (audience == null && (language == null || language.isBlank()))
+                ? policyService.getCurrentPolicy(type)
+                : policyService.getCurrentPolicy(type, audience, language);
         return ResponseEntity.ok(ApiResponse.success(
                 "Current policy retrieved successfully",
-                policyService.getCurrentPolicy(type)
+                response
         ));
     }
 
     @GetMapping("/versions")
     @Operation(summary = "List all published policy versions (public)")
     public ResponseEntity<ApiResponse<List<PolicyVersionSummaryResponse>>> listPublishedVersions(
-            @RequestParam(defaultValue = "TERMS_OF_SERVICE") PolicyType type
+            @RequestParam(defaultValue = "TERMS_OF_SERVICE") PolicyType type,
+            @RequestParam(required = false) PolicyAudience audience,
+            @RequestParam(required = false) String language
     ) {
+        List<PolicyVersionSummaryResponse> versions = (audience == null && (language == null || language.isBlank()))
+                ? policyService.listPublishedVersions(type)
+                : policyService.listPublishedVersions(type, audience, language);
         return ResponseEntity.ok(ApiResponse.success(
                 "Published policy versions retrieved successfully",
-                policyService.listPublishedVersions(type)
+                versions
         ));
     }
 
@@ -66,21 +78,50 @@ public class PolicyController {
         ));
     }
 
+    @GetMapping("/applicable")
+    @Operation(summary = "List all currently active policies applicable to the authenticated user's roles")
+    public ResponseEntity<ApiResponse<List<PolicyVersionResponse>>> getApplicablePolicies(
+            @AuthenticationPrincipal CustomUserDetails userDetails
+    ) {
+        UUID userId = currentUserProvider.resolveUserId(userDetails);
+        return ResponseEntity.ok(ApiResponse.success(
+                "Applicable active policies retrieved successfully",
+                policyService.getApplicableActivePolicies(userId)
+        ));
+    }
+
     @GetMapping("/acceptance/status")
     @Operation(summary = "Check whether the authenticated user has accepted the active policy version")
     public ResponseEntity<ApiResponse<PolicyAcceptanceStatusResponse>> getAcceptanceStatus(
             @AuthenticationPrincipal CustomUserDetails userDetails,
-            @RequestParam(defaultValue = "TERMS_OF_SERVICE") PolicyType type
+            @RequestParam(defaultValue = "TERMS_OF_SERVICE") PolicyType type,
+            @RequestParam(required = false) PolicyAudience audience,
+            @RequestParam(required = false) String language
+    ) {
+        UUID userId = currentUserProvider.resolveUserId(userDetails);
+        PolicyAcceptanceStatusResponse status = (audience == null && (language == null || language.isBlank()))
+                ? policyService.getAcceptanceStatus(userId, type)
+                : policyService.getAcceptanceStatus(userId, type, audience, language);
+        return ResponseEntity.ok(ApiResponse.success(
+                "Policy acceptance status retrieved successfully",
+                status
+        ));
+    }
+
+    @GetMapping("/acceptance/pending")
+    @Operation(summary = "Get all pending active policies requiring attention or mandatory consent for the authenticated user")
+    public ResponseEntity<ApiResponse<PendingPoliciesResponse>> getPendingPolicies(
+            @AuthenticationPrincipal CustomUserDetails userDetails
     ) {
         UUID userId = currentUserProvider.resolveUserId(userDetails);
         return ResponseEntity.ok(ApiResponse.success(
-                "Policy acceptance status retrieved successfully",
-                policyService.getAcceptanceStatus(userId, type)
+                "Pending policies retrieved successfully",
+                policyService.getPendingPolicies(userId)
         ));
     }
 
     @PostMapping("/acceptance")
-    @Operation(summary = "Record explicit acceptance of the active policy version for the authenticated user")
+    @Operation(summary = "Record explicit acceptance of an active policy version for the authenticated user")
     public ResponseEntity<ApiResponse<PolicyAcceptanceStatusResponse>> acceptPolicy(
             @AuthenticationPrincipal CustomUserDetails userDetails,
             @Valid @RequestBody AcceptPolicyRequest request

@@ -241,7 +241,7 @@ public class AuthServiceImpl implements AuthService {
         PolicyAcceptanceSource source = PolicyAcceptanceSource.fromNullable(request.acceptanceSource());
 
         GoogleUserInfo googleUser = googleAuthService.verifyToken(request.idToken());
-        String normalizedEmail = googleUser.email().trim().toLowerCase();
+        String normalizedEmail = googleUser.email().trim().toLowerCase(java.util.Locale.ROOT);
 
         User user = userRepository.findByEmailWithAuthoritiesIgnoreCase(normalizedEmail).orElse(null);
         boolean isNewUser = (user == null);

@@ -45,6 +45,7 @@ DECLARE
         'items', 'negotiations', 'notifications', 'order_commission_snapshots',
         'order_confirmation_penalties', 'order_settlements', 'orders', 'password_reset_tokens',
         'payment_callback_events', 'payment_intents', 'permission_assignable_roles', 'permissions',
+        'policy_version_audits', 'policy_versions',
         'post_images', 'posts', 'refresh_tokens', 'report_evidence_uploads', 'report_submissions',
         'reputation_incidents', 'reputation_order_faults', 'reputation_order_outcomes',
         'return_shipping_fees', 'role_permission_audit', 'role_permissions', 'roles',
@@ -52,7 +53,8 @@ DECLARE
         'seller_verification_events', 'seller_verifications', 'sepay_transfer_receipts',
         'shipment_events', 'shipments', 'shipping_pickup_addresses', 'shipping_quotes',
         'system_order_funds', 'system_wallet_transactions', 'system_wallets', 'topup_packages',
-        'user_bank_account_history', 'user_bank_accounts', 'user_device_tokens', 'user_profiles',
+        'user_bank_account_history', 'user_bank_accounts', 'user_device_tokens',
+        'user_policy_acceptance_events', 'user_policy_acceptances', 'user_profiles',
         'user_reports', 'user_role_audit', 'user_roles', 'user_wallets', 'users',
         'video_upload_sessions', 'video_verification_windows', 'wallet_transactions', 'wallet_withdrawals',
         'withdrawal_mobile_upload_sessions'

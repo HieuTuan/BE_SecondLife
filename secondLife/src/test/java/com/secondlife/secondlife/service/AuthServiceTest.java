@@ -319,6 +319,39 @@ class AuthServiceTest {
     }
 
     @Test
+    void loginWithGoogle_FromSellerMobileNewUser_ShouldOnlyAssignBuyerRoleAndRecordMobileSellerSource() {
+        GoogleLoginRequest request = new GoogleLoginRequest("mobile-seller-google-token", true, activePolicy.getId(), "MOBILE_SELLER");
+        GoogleUserInfo googleUser = new GoogleUserInfo("sub789", "newseller@example.com", true, "New Mobile User", "http://avatar.jpg");
+
+        when(googleAuthService.verifyToken("mobile-seller-google-token")).thenReturn(googleUser);
+        when(userRepository.findByEmailWithAuthoritiesIgnoreCase("newseller@example.com")).thenReturn(Optional.empty());
+        when(roleRepository.findByCodeWithPermissions("BUYER")).thenReturn(Optional.of(buyerRole));
+        when(passwordEncoder.encode(anyString())).thenReturn("random-pass-hash");
+        when(userRepository.save(any(User.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        when(tokenService.generateTokenPair(any(User.class))).thenReturn(new TokenResponse("mock-access-token", "mock-refresh-token", 900000L));
+        when(userMapper.toSummaryResponse(any(User.class))).thenReturn(new UserSummaryResponse(UUID.randomUUID(), "newseller@example.com", "New Mobile User", null, "http://avatar.jpg", AccountStatus.ACTIVE, true));
+        when(userMapper.extractRoleCodes(any(User.class))).thenReturn(Set.of("BUYER"));
+        when(userMapper.extractPermissionCodes(any(User.class))).thenReturn(Set.of("PROFILE_READ_SELF"));
+
+        AuthResponse response = authService.loginWithGoogle(request);
+
+        assertEquals(Set.of("BUYER"), response.roles());
+        verify(roleRepository, never()).findByCodeWithPermissions("SELLER");
+        verify(policyService).recordAcceptance(any(User.class), eq(activePolicy), eq(PolicyAcceptanceSource.MOBILE_SELLER), eq(PolicyAcceptanceContext.REGISTER));
+    }
+
+    @Test
+    void loginWithGoogle_WhenPolicyNotAccepted_ShouldThrowAndNeverVerifyGoogleToken() {
+        GoogleLoginRequest request = new GoogleLoginRequest("valid-google-token", false, activePolicy.getId(), "MOBILE_BUYER");
+        when(policyService.validateExplicitAcceptance(false, activePolicy.getId(), PolicyType.TERMS_OF_SERVICE))
+                .thenThrow(new InvalidRequestFieldException("acceptTerms", "Must accept terms"));
+
+        assertThrows(InvalidRequestFieldException.class, () -> authService.loginWithGoogle(request));
+        verify(googleAuthService, never()).verifyToken(anyString());
+        verify(userRepository, never()).save(any());
+    }
+
+    @Test
     void register_WhenPolicyNotAccepted_ShouldThrowAndNeverCreateUser() {
         RegisterRequest request = new RegisterRequest("new@example.com", "Pass@1234", "John Doe", "0912345678", null, false, activePolicy.getId(), "WEB");
         when(policyService.validateExplicitAcceptance(false, activePolicy.getId(), PolicyType.TERMS_OF_SERVICE))
