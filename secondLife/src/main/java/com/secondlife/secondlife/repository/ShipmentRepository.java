@@ -2,21 +2,77 @@ package com.secondlife.secondlife.repository;
 
 import com.secondlife.secondlife.config.JpaRepositoryConfiguration.RefreshOperations;
 import com.secondlife.secondlife.entity.Shipment;
-import org.springframework.data.jpa.repository.*;
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import jakarta.persistence.LockModeType;
-import java.util.*;
+import org.springframework.data.domain.Pageable;
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
 public interface ShipmentRepository extends JpaRepository<Shipment,UUID>, RefreshOperations {
     @Lock(LockModeType.PESSIMISTIC_WRITE) @Query("select s from Shipment s where s.id=:id")
     Optional<Shipment> findByIdForUpdate(@Param("id") UUID id);
     List<Shipment> findByOrderIdOrderByCreatedAtAsc(UUID id);
     List<Shipment> findByInspectionOrderIdOrderByCreatedAtAsc(UUID id);
+    @Query("""
+            select s from Shipment s
+            where s.inspectionOrderId = :inspectionId
+               or (s.inspectionOrderId is null and s.orderId = :orderId and s.leg = 'CENTER_TO_BUYER')
+            order by s.createdAt, s.id
+            """)
+    List<Shipment> findInspectionRoute(@Param("inspectionId") UUID inspectionId, @Param("orderId") UUID orderId);
+
+    boolean existsByInspectionOrderIdAndLegAndCashConfirmedAtIsNotNull(UUID inspectionOrderId, String leg);
+
     Optional<Shipment> findByOrderCode(String code);
     Optional<Shipment> findByProviderAndOrderCode(String provider, String code);
     Optional<Shipment> findByClientOrderCode(String code);
     boolean existsByOrderId(UUID id);
 
+    // Serialize claims across application instances sharing the shipping database.
+    @Query(value = "SELECT pg_try_advisory_xact_lock(586112145, 3)", nativeQuery = true)
+    boolean tryLockLalamoveStatusPolling();
+
+    boolean existsByLalamoveStatusCheckedAtAfter(Instant cutoff);
+
+    @Query(value = """
+            SELECT * FROM shipments s
+            WHERE s.provider = 'LALAMOVE'
+              AND s.order_code IS NOT NULL
+              AND s.status IN ('READY_TO_PICK', 'ASSIGNED', 'PICKED')
+              AND s.created_at >= :oldest
+              AND COALESCE(s.lalamove_status_checked_at, s.created_at) <= :dueBefore
+              AND (s.last_reconciled_at IS NULL OR s.last_reconciled_at <= :dueBefore)
+            ORDER BY COALESCE(s.lalamove_status_checked_at, s.created_at), s.id
+            LIMIT 1 FOR UPDATE SKIP LOCKED
+            """, nativeQuery = true)
+    Optional<Shipment> findDueLalamoveStatusCheck(@Param("oldest") Instant oldest,
+                                                @Param("dueBefore") Instant dueBefore);
+
+    @Query(value = """
+            SELECT s.id FROM shipments s
+            JOIN user_reports r ON r.id = s.report_id AND r.return_shipment_id = s.id AND r.order_id = s.order_id
+            JOIN orders o ON o.id = s.order_id
+            WHERE s.leg = 'BUYER_TO_SELLER' AND s.status = 'DELIVERED' AND s.delivered_at IS NOT NULL
+              AND r.status = 'CONFIRMED' AND r.resolution_action = 'RETURN_AND_REFUND'
+              AND r.return_approved_at IS NOT NULL AND r.refunded_at IS NULL
+              AND o.status = 'DELIVERED' AND o.escrow_status = 'FROZEN'
+              AND (CAST(:afterId AS uuid) IS NULL OR s.id > :afterId)
+            ORDER BY s.id
+            """, nativeQuery = true)
+    List<UUID> findDeliveredDisputeReturns(@Param("afterId") UUID afterId, Pageable pageable);
+
     @Query(value = "SELECT EXISTS(SELECT 1 FROM shipments WHERE order_id=:orderId AND leg='BUYER_TO_SELLER')", nativeQuery = true)
     boolean hasReturnShipment(@Param("orderId") UUID orderId);
+
+    @Query("""
+            select count(s) > 0 from Shipment s
+            where s.sellerId = :sellerId
+              and s.status not in ('DELIVERED', 'COMPLETED', 'CANCELLED', 'CANCELED', 'FAILED', 'REJECTED', 'EXPIRED')
+            """)
+    boolean hasInFlightSellerShipment(@Param("sellerId") UUID sellerId);
 
 }

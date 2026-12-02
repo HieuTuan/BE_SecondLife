@@ -17,7 +17,9 @@ import com.secondlife.secondlife.repository.UserRepository;
 import com.secondlife.secondlife.service.InspectionEscrowService;
 import com.secondlife.secondlife.service.InspectionFeeSettlementService;
 import com.secondlife.secondlife.service.NotificationService;
+import com.secondlife.secondlife.service.SystemWalletService;
 import com.secondlife.secondlife.service.WalletService;
+
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -33,6 +35,7 @@ public class InspectionEscrowServiceImpl implements InspectionEscrowService {
 
     private final InspectionOrderRepository inspectionOrderRepository;
     private final WalletService walletService;
+    private final SystemWalletService systemWallet;
     private final PostRepository postRepository;
     private final InspectionOrderMapper inspectionOrderMapper;
     private final NotificationService notificationService;
@@ -41,6 +44,7 @@ public class InspectionEscrowServiceImpl implements InspectionEscrowService {
 
     public InspectionEscrowServiceImpl(InspectionOrderRepository inspectionOrderRepository,
                                        WalletService walletService,
+                                       SystemWalletService systemWallet,
                                        PostRepository postRepository,
                                        InspectionOrderMapper inspectionOrderMapper,
                                        NotificationService notificationService,
@@ -48,6 +52,7 @@ public class InspectionEscrowServiceImpl implements InspectionEscrowService {
                                        InspectionFeeSettlementService feeSettlementService) {
         this.inspectionOrderRepository = inspectionOrderRepository;
         this.walletService = walletService;
+        this.systemWallet = systemWallet;
         this.postRepository = postRepository;
         this.inspectionOrderMapper = inspectionOrderMapper;
         this.notificationService = notificationService;
@@ -63,7 +68,17 @@ public class InspectionEscrowServiceImpl implements InspectionEscrowService {
 
     @Override
     @Transactional
+    public InspectionOrderResponse payInspectionFeeResponse(UUID userId, UUID inspectionOrderId, UUID preListingQuoteId) {
+        return inspectionOrderMapper.toResponse(payFee(userId, inspectionOrderId, preListingQuoteId));
+    }
+
+    @Override
+    @Transactional
     public InspectionOrder payInspectionFee(UUID userId, UUID inspectionOrderId) {
+        return payFee(userId, inspectionOrderId, null);
+    }
+
+    private InspectionOrder payFee(UUID userId, UUID inspectionOrderId, UUID preListingQuoteId) {
         InspectionOrder order = inspectionOrderRepository.findByIdForUpdate(inspectionOrderId)
                 .orElseThrow(() -> new NotFoundException("Inspection order not found"));
 
@@ -72,8 +87,7 @@ public class InspectionEscrowServiceImpl implements InspectionEscrowService {
         }
 
         if (order.getPaymentDeadline() != null && order.getPaymentDeadline().isBefore(Instant.now())) {
-            refundExpiredOrder(order);
-            throw new ConflictException("Thời hạn thanh toán phí kiểm định (6 giờ) đã hết");
+            throw new ConflictException("Thời hạn thanh toán phí kiểm định đã hết");
         }
 
         boolean isBuyer = order.getBuyer() != null && order.getBuyer().getId().equals(userId);
@@ -81,6 +95,9 @@ public class InspectionEscrowServiceImpl implements InspectionEscrowService {
 
         if (!isBuyer && !isSeller) {
             throw new ForbiddenException("Bạn không phải là người mua hoặc người bán của đơn kiểm định này");
+        }
+        if (order.getPreListingQuoteId() != null && !order.getPreListingQuoteId().equals(preListingQuoteId)) {
+            throw new ConflictException("Cần xác nhận mã báo giá kiểm định trước khi thanh toán");
         }
 
         if (isBuyer) {
@@ -90,7 +107,8 @@ public class InspectionEscrowServiceImpl implements InspectionEscrowService {
             BigDecimal feeShare = order.getBuyerFeeShare() != null ? order.getBuyerFeeShare() : BigDecimal.ZERO;
             BigDecimal commitmentDeposit = order.getBuyerCommitmentDeposit() != null ? order.getBuyerCommitmentDeposit() : BigDecimal.ZERO;
             BigDecimal totalBuyerPayment = feeShare.add(commitmentDeposit);
-            if (totalBuyerPayment.compareTo(BigDecimal.ZERO) > 0) {
+            if (totalBuyerPayment.signum() > 0) {
+                systemWallet.holdInspectionFee(order, true, feeShare, commitmentDeposit);
                 walletService.processPayment(userId, totalBuyerPayment, order.getId(), WalletTransactionReferenceType.INSPECTION_ORDER);
             }
             order.setBuyerPaidAt(Instant.now());
@@ -101,13 +119,16 @@ public class InspectionEscrowServiceImpl implements InspectionEscrowService {
                 throw new ConflictException("Người bán đã thanh toán phí kiểm định rồi");
             }
             BigDecimal amount = order.getSellerFeeShare() != null ? order.getSellerFeeShare() : BigDecimal.ZERO;
-            if (amount.compareTo(BigDecimal.ZERO) > 0) {
+            if (amount.signum() > 0) {
+                systemWallet.holdInspectionFee(order, false, amount, BigDecimal.ZERO);
                 walletService.processPayment(userId, amount, order.getId(), WalletTransactionReferenceType.INSPECTION_ORDER);
             }
             order.setSellerPaidAt(Instant.now());
         }
 
-        boolean buyerDone = (order.getBuyerFeeShare() == null || order.getBuyerFeeShare().compareTo(BigDecimal.ZERO) == 0) || order.getBuyerPaidAt() != null;
+        BigDecimal buyerDue = order.getBuyerFeeShare() == null ? BigDecimal.ZERO : order.getBuyerFeeShare();
+        if (order.getBuyerCommitmentDeposit() != null) buyerDue = buyerDue.add(order.getBuyerCommitmentDeposit());
+        boolean buyerDone = buyerDue.signum() == 0 || order.getBuyerPaidAt() != null;
         boolean sellerDone = (order.getSellerFeeShare() == null || order.getSellerFeeShare().compareTo(BigDecimal.ZERO) == 0) || order.getSellerPaidAt() != null;
 
         if (buyerDone && sellerDone) {
@@ -116,7 +137,9 @@ public class InspectionEscrowServiceImpl implements InspectionEscrowService {
 
             if (notificationService != null && userRepository != null) {
                 String postTitle = order.getPost() != null && order.getPost().getTitle() != null ? order.getPost().getTitle() : "";
-                List<UUID> centerManagerIds = userRepository.findActiveInspectionCenterUserIds();
+                List<UUID> centerManagerIds = order.getInspectionCenter() == null
+                        ? userRepository.findActiveInspectionCenterUserIds()
+                        : List.of(order.getInspectionCenter().getId());
                 for (UUID centerId : centerManagerIds) {
                     notificationService.notify(
                         centerId,
@@ -137,7 +160,15 @@ public class InspectionEscrowServiceImpl implements InspectionEscrowService {
     @Override
     @Transactional
     public void refundExpiredOrder(InspectionOrder order) {
-        if (!"WAITING_FEE_PAYMENT".equals(order.getStatus())) return;
+        if (order.getPost() != null) {
+            postRepository.findByIdForUpdate(order.getPost().getId());
+        }
+        inspectionOrderRepository.findByIdForUpdate(order.getId()).ifPresent(this::expireOrder);
+    }
+
+    private void expireOrder(InspectionOrder order) {
+        if (!"WAITING_FEE_PAYMENT".equals(order.getStatus()) || order.getPaymentDeadline() == null
+                || !order.getPaymentDeadline().isBefore(Instant.now())) return;
 
         log.info("Refunding and expiring unpaid inspection order: {}", order.getId());
 

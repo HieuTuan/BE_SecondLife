@@ -1,5 +1,7 @@
 package com.secondlife.secondlife.integration.shipping;
 
+import com.secondlife.secondlife.common.VietnameseAdministrativeAreas;
+import com.secondlife.secondlife.config.ShippingCatalogProperties.City;
 import com.secondlife.secondlife.config.LalamoveProperties;
 import com.secondlife.secondlife.exception.BadRequestException;
 import com.secondlife.secondlife.exception.ConflictException;
@@ -161,6 +163,9 @@ public class LalamoveShippingProvider implements ShippingProvider {
 
     @Override public JsonNode create(Map<String, Object> payload) {
         configuration();
+        if (payload != null && Boolean.TRUE.equals(payload.get("inspection_cash_simulation")) && !properties.isSandbox()) {
+            throw new ConflictException("Simulated cash shipping requires Lalamove Sandbox");
+        }
         if (payload == null || payload.get("provider_quote") == null)
             throw new ConflictException("Obtain a current Lalamove quotation before creating the shipment");
         JsonNode quotation = payload.get("provider_quote") instanceof JsonNode node ? node : mapper.valueToTree(payload.get("provider_quote"));
@@ -307,7 +312,9 @@ public class LalamoveShippingProvider implements ShippingProvider {
         JsonNode stops = data.path("stops");
         if (stops.isArray() && stops.size() >= 2) {
             JsonNode pod = stops.get(stops.size() - 1).path("POD");
-            if (Set.of("DELIVERED", "SIGNED").contains(pod.path("status").asText())) {
+            String podStatus = pod.path("status").asText();
+            if (Set.of("DELIVERED", "SIGNED").contains(podStatus)) {
+                result.put("pod_status", podStatus);
                 String image = pod.path("image").asText();
                 if (!image.isBlank() && safeHttps(image)) result.put("pod_url", image);
                 if (pod.path("deliveredAt").isString()) {
@@ -357,8 +364,13 @@ public class LalamoveShippingProvider implements ShippingProvider {
             String part = string(payload.get(prefix + "_" + suffix));
             if (!part.isBlank()) address.add(part);
         }
-        return Map.of("coordinates", Map.of("lat", coordinate(payload.get(prefix + "_latitude"), 90),
-                "lng", coordinate(payload.get(prefix + "_longitude"), 180)), "address", String.join(", ", address));
+        String latitude = coordinate(payload.get(prefix + "_latitude"), 90);
+        String longitude = coordinate(payload.get(prefix + "_longitude"), 180);
+        var division = VietnameseAdministrativeAreas.locate(Double.parseDouble(latitude), Double.parseDouble(longitude));
+        if (division == null || division.city() == City.DANANG) {
+            throw new BadRequestException("Địa chỉ nằm ngoài khu vực phục vụ Hà Nội và Thành phố Hồ Chí Minh");
+        }
+        return Map.of("coordinates", Map.of("lat", latitude, "lng", longitude), "address", String.join(", ", address));
     }
 
     private String coordinate(Object value, int limit) {

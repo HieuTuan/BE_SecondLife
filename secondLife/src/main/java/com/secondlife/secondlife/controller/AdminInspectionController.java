@@ -16,7 +16,14 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
-import org.springframework.web.bind.annotation.*;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
 import java.util.UUID;
@@ -40,9 +47,10 @@ public class AdminInspectionController {
     @Operation(summary = "Admin xem danh sách các đề xuất biểu phí từ Trung tâm kiểm định (lọc theo status)")
     public ResponseEntity<ApiResponse<PageResponse<InspectionFeeProposalResponse>>> getFeeProposals(
             @RequestParam(required = false) InspectionFeeProposalStatus status,
+            @RequestParam(defaultValue = "false") boolean travelOnly,
             Pageable pageable) {
         return ResponseEntity.ok(ApiResponse.success(
-                PageResponse.from(pricingService.getProposals(status, pageable))));
+                PageResponse.from(pricingService.getProposals(status, travelOnly, pageable))));
     }
 
     @PostMapping(value = {"/inspection/fee-proposals/{id}/review", "/inspection-fee-proposals/{id}/review"})

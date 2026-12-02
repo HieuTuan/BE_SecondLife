@@ -1,6 +1,19 @@
 package com.secondlife.secondlife.entity;
 
-import jakarta.persistence.*;
+import jakarta.persistence.CollectionTable;
+import jakarta.persistence.Column;
+import jakarta.persistence.ElementCollection;
+import jakarta.persistence.Entity;
+import jakarta.persistence.FetchType;
+import jakarta.persistence.GeneratedValue;
+import jakarta.persistence.Id;
+import jakarta.persistence.JoinColumn;
+import jakarta.persistence.ManyToOne;
+import jakarta.persistence.OrderColumn;
+import jakarta.persistence.PrePersist;
+import jakarta.persistence.PreUpdate;
+import jakarta.persistence.Table;
+import org.hibernate.annotations.Formula;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
@@ -31,20 +44,37 @@ public class Post {
     @JoinColumn(name = "user_id", nullable = false)
     private User user;
 
+    @Formula("(select cast(pickup.address_json as jsonb) ->> 'address' from shipping_pickup_addresses pickup where pickup.user_id = user_id)")
+    private String sellerPickupAddress;
+
     @Column(name = "category_id")
     private UUID categoryId;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "category_id", insertable = false, updatable = false)
+    private Category category;
 
     @Column(name = "item_id")
     private UUID itemId;
 
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "item_id", insertable = false, updatable = false)
+    private Item item;
+
     @Column(name = "title", length = 255)
     private String title;
+
+    @Column(name = "brand", length = 120)
+    private String brand;
 
     @Column(name = "description", columnDefinition = "TEXT")
     private String description;
 
     @Column(name = "image_url")
     private String imageUrl; // the original image uploaded by the user
+
+    @Column(name = "image_content_reviewed_at")
+    private Instant imageContentReviewedAt;
 
     @ElementCollection
     @CollectionTable(name = "post_images", joinColumns = @JoinColumn(name = "post_id"))
@@ -75,6 +105,15 @@ public class Post {
 
     @Column(name = "price", precision = 18, scale = 2)
     private BigDecimal price; // Giá người dùng chốt
+
+    @Column(name = "mandatory_inspection")
+    private Boolean mandatoryInspection;
+
+    @Column(name = "inspection_threshold_snapshot", precision = 18, scale = 2)
+    private BigDecimal inspectionThresholdSnapshot;
+
+    @Column(name = "inspection_policy_version")
+    private Long inspectionPolicyVersion;
 
     @Column(name = "item_condition", length = 50)
     private String itemCondition; // Tình trạng (Mới, cũ, xước xát...) do AI quét
@@ -130,5 +169,10 @@ public class Post {
     @PreUpdate
     protected void onUpdate() {
         this.updatedAt = Instant.now();
+    }
+
+    @org.springframework.data.domain.DomainEvents
+    ResourceChanged realtimeChange() {
+        return ResourceChanged.owned("LISTING", id, user);
     }
 }

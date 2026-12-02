@@ -1,18 +1,24 @@
 package com.secondlife.secondlife.service;
 
 import com.secondlife.secondlife.dto.request.ConfirmInspectionPurchaseRequest;
+import com.secondlife.secondlife.dto.request.ShippingAddress;
 import com.secondlife.secondlife.dto.request.InspectionAppealRequest;
+import com.secondlife.secondlife.dto.request.InspectionAppointmentCounterRequest;
+import com.secondlife.secondlife.dto.request.InspectionAppointmentRejectRequest;
 import com.secondlife.secondlife.dto.request.InspectionAppointmentRequest;
-import com.secondlife.secondlife.dto.request.InspectionBuyRequest;
 import com.secondlife.secondlife.dto.request.InspectionBuyerRespondRequest;
+import com.secondlife.secondlife.dto.request.InspectionBuyRequest;
 import com.secondlife.secondlife.dto.request.InspectionRejectPurchaseRequest;
 import com.secondlife.secondlife.dto.request.InspectionResultRequest;
+import com.secondlife.secondlife.dto.request.InspectionStartRequest;
 import com.secondlife.secondlife.dto.request.InspectionSealScanRequest;
 import com.secondlife.secondlife.dto.request.InspectionSellerRespondRequest;
 import com.secondlife.secondlife.dto.request.ReviewInspectionAppealRequest;
+import com.secondlife.secondlife.dto.response.InspectionCheckInCodeResponse;
 import com.secondlife.secondlife.dto.response.InspectionOrderResponse;
 import com.secondlife.secondlife.dto.response.InspectionSealLogResponse;
 import com.secondlife.secondlife.dto.response.InspectionSealVerificationResponse;
+
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 
@@ -35,10 +41,15 @@ public interface InspectionService {
      */
     InspectionOrderResponse respondInspectionByBuyer(UUID buyerId, UUID orderId, InspectionBuyerRespondRequest request);
 
-    /**
-     * KTV hoặc Người bán chốt lịch hẹn đến nhà kiểm định (gói AT_HOME)
-     */
-    InspectionOrderResponse scheduleAppointment(UUID actorId, UUID orderId, InspectionAppointmentRequest request);
+    InspectionOrderResponse scheduleAppointment(UUID sellerId, UUID orderId, InspectionAppointmentRequest request);
+
+    InspectionOrderResponse confirmAppointment(UUID actorId, UUID orderId);
+
+    InspectionOrderResponse counterAppointment(UUID actorId, UUID orderId, InspectionAppointmentCounterRequest request);
+
+    InspectionOrderResponse acceptAppointmentCounter(UUID sellerId, UUID orderId);
+
+    InspectionOrderResponse rejectAppointment(UUID actorId, UUID orderId, InspectionAppointmentRejectRequest request);
 
     /**
      * Xem chi tiết 1 đơn kiểm định theo ID
@@ -65,6 +76,8 @@ public interface InspectionService {
      */
     InspectionOrderResponse confirmFinalPurchase(UUID buyerId, UUID orderId, ConfirmInspectionPurchaseRequest request);
 
+    InspectionOrderResponse updatePurchaseDeliveryAddress(UUID buyerId, UUID orderId, ShippingAddress address);
+
     /**
      * Người mua từ chối mua tiếp sau khi có kết quả kiểm định đạt chuẩn (hủy đơn)
      */
@@ -79,6 +92,7 @@ public interface InspectionService {
      * Quản trị viên/Trung tâm xem toàn bộ đơn kiểm định
      */
     Page<InspectionOrderResponse> getAllOrders(String status, Pageable pageable);
+    Page<InspectionOrderResponse> getAllOrders(UUID actorId, String status, Pageable pageable);
 
     /**
      * Phân công KTV cho đơn kiểm định
@@ -93,7 +107,14 @@ public interface InspectionService {
     /**
      * KTV bắt đầu tiến hành kiểm tra (chuyển sang INSPECTING)
      */
-    InspectionOrderResponse startInspection(UUID actorId, UUID orderId);
+    InspectionOrderResponse startInspection(UUID actorId, UUID orderId, InspectionStartRequest request);
+
+    /**
+     * KTV đã được phân công xác nhận tiếp nhận và khóa quyền đổi KTV.
+     */
+    InspectionOrderResponse confirmTask(UUID inspectorId, UUID orderId);
+
+    InspectionCheckInCodeResponse getOrCreateHomeCheckInCode(UUID sellerId, UUID orderId);
 
     /**
      * KTV nhập biên bản kết quả kiểm định chi tiết (PASSED hoặc FAILED)
@@ -129,6 +150,8 @@ public interface InspectionService {
      * Quét các đơn kiểm định quá hạn phản hồi (24h) chuyển sang CANCELLED
      */
     void processExpiredApprovals();
+
+    void processExpiredFinalPayment(UUID orderId);
 
     /**
      * Người bán gửi khiếu nại kết quả kiểm định trong vòng 24 giờ

@@ -1,6 +1,5 @@
 package com.secondlife.secondlife.scheduler;
 
-import com.secondlife.secondlife.service.impl.*;
 import com.secondlife.secondlife.service.SellerVerificationService;
 
 import com.secondlife.secondlife.config.EkycRecoveryProperties;

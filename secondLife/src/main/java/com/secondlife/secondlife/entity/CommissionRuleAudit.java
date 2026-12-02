@@ -1,6 +1,14 @@
 package com.secondlife.secondlife.entity;
 
-import jakarta.persistence.*;
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.FetchType;
+import jakarta.persistence.GeneratedValue;
+import jakarta.persistence.GenerationType;
+import jakarta.persistence.Id;
+import jakarta.persistence.JoinColumn;
+import jakarta.persistence.ManyToOne;
+import jakarta.persistence.Table;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
@@ -19,10 +27,16 @@ public class CommissionRuleAudit {
     @Id
     @GeneratedValue(strategy = GenerationType.UUID)
     private UUID id;
-    @Column(nullable = false)
+    @Column(name = "rule_id", nullable = false)
     private UUID ruleId;
-    @Column(nullable = false)
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "rule_id", insertable = false, updatable = false)
+    private CommissionRule rule;
+    @Column(name = "actor_id", nullable = false)
     private UUID actorId;
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "actor_id", insertable = false, updatable = false)
+    private User actor;
     @Column(nullable = false, length = 20)
     private String action;
     @Column(columnDefinition = "TEXT")

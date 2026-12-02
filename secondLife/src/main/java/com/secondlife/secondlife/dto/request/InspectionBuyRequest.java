@@ -1,12 +1,15 @@
 package com.secondlife.secondlife.dto.request;
 
-import com.fasterxml.jackson.annotation.JsonAlias;
-import com.fasterxml.jackson.annotation.JsonProperty;
+import com.secondlife.secondlife.common.InspectionCenterIdDeserializer;
 import com.secondlife.secondlife.enums.InspectionFeePayer;
 import com.secondlife.secondlife.enums.InspectionOrderType;
-import jakarta.validation.Valid;
+
+import com.fasterxml.jackson.annotation.JsonAlias;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import jakarta.validation.constraints.AssertTrue;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.Valid;
+import tools.jackson.databind.annotation.JsonDeserialize;
 
 import java.math.BigDecimal;
 import java.util.UUID;
@@ -16,7 +19,6 @@ public record InspectionBuyRequest(
     UUID postId,
     @NotNull(message = "orderType is required (AT_HOME or AT_CENTER)")
     InspectionOrderType orderType,
-    @NotNull(message = "feePayer is required (BUYER_PAYS, SELLER_PAYS, SPLIT_50_50)")
     InspectionFeePayer feePayer,
     @AssertTrue(message = "Bạn cần đồng ý với điều khoản tháo máy kiểm định có thể làm mất trạng thái zin ban đầu")
     @JsonAlias({"buyerConsentZinLoss", "buyerConsentZin"})
@@ -26,8 +28,38 @@ public record InspectionBuyRequest(
     String note,
     BigDecimal buyerLatitude,
     BigDecimal buyerLongitude,
-    UUID negotiationId
+    UUID negotiationId,
+    @JsonDeserialize(using = InspectionCenterIdDeserializer.class)
+    UUID inspectionCenterId,
+    UUID expectedFeeProposalId,
+    UUID expectedChecklistTemplateId,
+    UUID inspectionShippingQuoteId,
+    BigDecimal buyerFeePercent
 ) {
+    public InspectionBuyRequest(UUID postId, InspectionOrderType orderType, InspectionFeePayer feePayer,
+            boolean buyerConsentZin, ShippingAddressRequest buyerDeliveryAddress, String note,
+            BigDecimal buyerLatitude, BigDecimal buyerLongitude, UUID negotiationId, UUID inspectionCenterId,
+            UUID expectedFeeProposalId, UUID expectedChecklistTemplateId, UUID inspectionShippingQuoteId) {
+        this(postId, orderType, feePayer, buyerConsentZin, buyerDeliveryAddress, note, buyerLatitude,
+                buyerLongitude, negotiationId, inspectionCenterId, expectedFeeProposalId,
+                expectedChecklistTemplateId, inspectionShippingQuoteId, null);
+    }
+
+    public InspectionBuyRequest(UUID postId, InspectionOrderType orderType, InspectionFeePayer feePayer,
+                                boolean buyerConsentZin, ShippingAddressRequest buyerDeliveryAddress,
+                                String note, BigDecimal buyerLatitude, BigDecimal buyerLongitude, UUID negotiationId) {
+        this(postId, orderType, feePayer, buyerConsentZin, buyerDeliveryAddress, note,
+                buyerLatitude, buyerLongitude, negotiationId, null, null, null, null);
+    }
+
+    public InspectionBuyRequest(UUID postId, InspectionOrderType orderType, InspectionFeePayer feePayer,
+            boolean buyerConsentZin, ShippingAddressRequest buyerDeliveryAddress, String note,
+            BigDecimal buyerLatitude, BigDecimal buyerLongitude, UUID negotiationId, UUID inspectionCenterId,
+            UUID expectedFeeProposalId, UUID expectedChecklistTemplateId) {
+        this(postId, orderType, feePayer, buyerConsentZin, buyerDeliveryAddress, note, buyerLatitude,
+                buyerLongitude, negotiationId, inspectionCenterId, expectedFeeProposalId, expectedChecklistTemplateId, null);
+    }
+
     public BigDecimal buyerLatitude() {
         if (buyerLatitude != null) return buyerLatitude;
         return buyerDeliveryAddress != null ? buyerDeliveryAddress.latitude() : null;

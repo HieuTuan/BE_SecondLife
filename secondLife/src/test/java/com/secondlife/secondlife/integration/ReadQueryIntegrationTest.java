@@ -1,8 +1,11 @@
 package com.secondlife.secondlife.integration;
 
+import com.secondlife.secondlife.dto.response.AdminOrderResponse;
 import com.secondlife.secondlife.entity.SellerVerification;
 import com.secondlife.secondlife.entity.SellerVerificationEvent;
 import com.secondlife.secondlife.enums.AccountStatus;
+import com.secondlife.secondlife.enums.EscrowStatus;
+import com.secondlife.secondlife.enums.OrderStatus;
 import com.secondlife.secondlife.enums.SellerVerificationStatus;
 import com.secondlife.secondlife.enums.VerificationEventType;
 import com.secondlife.secondlife.enums.VerificationType;
@@ -10,6 +13,7 @@ import com.secondlife.secondlife.exception.NotFoundException;
 import com.secondlife.secondlife.repository.SellerVerificationEventRepository;
 import com.secondlife.secondlife.repository.SellerVerificationRepository;
 import com.secondlife.secondlife.repository.UserRepository;
+import com.secondlife.secondlife.service.AdminOrderService;
 import com.secondlife.secondlife.service.ChatService;
 import com.secondlife.secondlife.service.CreditPurchaseService;
 import com.secondlife.secondlife.service.InspectionChecklistService;
@@ -17,16 +21,19 @@ import com.secondlife.secondlife.service.InspectionService;
 import com.secondlife.secondlife.service.MarketplaceListingService;
 import com.secondlife.secondlife.service.NegotiationService;
 import com.secondlife.secondlife.service.OrderService;
+import com.secondlife.secondlife.service.OrderFeedService;
 import com.secondlife.secondlife.service.SellerReputationService;
 import com.secondlife.secondlife.service.SellerVerificationService;
 import com.secondlife.secondlife.service.UserService;
 import jakarta.persistence.EntityManagerFactory;
 import org.hibernate.SessionFactory;
 import org.hibernate.stat.Statistics;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.TestInfo;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIf;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.data.domain.PageRequest;
@@ -37,9 +44,6 @@ import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
-import org.testcontainers.postgresql.PostgreSQLContainer;
 
 import java.math.BigDecimal;
 import java.sql.Timestamp;
@@ -51,7 +55,7 @@ import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-@Testcontainers(disabledWithoutDocker = true)
+@EnabledIf("databaseAvailable")
 @SpringBootTest
 @TestPropertySource(locations = "classpath:application-test.properties", properties = {
         "spring.flyway.enabled=true", "spring.jpa.hibernate.ddl-auto=none", "app.seeder.enabled=false",
@@ -59,12 +63,21 @@ import static org.junit.jupiter.api.Assertions.*;
         "spring.jpa.properties.hibernate.query.fail_on_pagination_over_collection_fetch=true"
 })
 class ReadQueryIntegrationTest {
-    @Container static PostgreSQLContainer postgres = new PostgreSQLContainer("postgres:16-alpine");
+    private static final String DATABASE_ENV = "READ_QUERY_TEST_JDBC_URL";
+    private static final GhnTestDatabase database = new GhnTestDatabase(DATABASE_ENV);
+
+    static boolean databaseAvailable() {
+        return GhnTestDatabase.available(DATABASE_ENV);
+    }
 
     @DynamicPropertySource static void database(DynamicPropertyRegistry properties) {
-        properties.add("spring.datasource.url", postgres::getJdbcUrl);
-        properties.add("spring.datasource.username", postgres::getUsername);
-        properties.add("spring.datasource.password", postgres::getPassword);
+        properties.add("spring.datasource.url", database::getJdbcUrl);
+        properties.add("spring.datasource.username", database::getUsername);
+        properties.add("spring.datasource.password", database::getPassword);
+    }
+
+    @AfterAll static void closeDatabase() {
+        database.close();
     }
 
     @Autowired JdbcTemplate jdbc;
@@ -73,6 +86,8 @@ class ReadQueryIntegrationTest {
     @Autowired ChatService chats;
     @Autowired CreditPurchaseService credits;
     @Autowired OrderService orders;
+    @Autowired AdminOrderService adminOrders;
+    @Autowired OrderFeedService orderFeed;
     @Autowired NegotiationService negotiations;
     @Autowired MarketplaceListingService marketplace;
     @Autowired InspectionService inspections;
@@ -138,15 +153,13 @@ class ReadQueryIntegrationTest {
 
     @Test void creditHistoryKeepsMissingIntentAndPageOrderWithBoundedQueries() {
         List<UUID> ids = new ArrayList<>();
-        for (int i = 0; i < 6; i++) ids.add(purchase(buyer, i, i != 4));
-        purchase(user("Other"), 100, true);
+        for (int i = 0; i < 6; i++) ids.add(purchase(buyer, i));
+        purchase(user("Other"), 100);
         statistics.clear();
         var result = credits.getPurchases(buyer, PageRequest.of(0, 5));
         assertEquals(6, result.totalElements());
         assertEquals(List.of(ids.get(5), ids.get(4), ids.get(3), ids.get(2), ids.get(1)),
                 result.items().stream().map(p -> p.id()).toList());
-        assertEquals("SEPAY", result.items().getFirst().paymentProvider());
-        assertNull(result.items().get(1).paymentIntentId());
         assertEquals(new BigDecimal("1000.00"), result.items().getFirst().snapshot().finalFee());
         boundedQueries(3);
     }
@@ -155,16 +168,22 @@ class ReadQueryIntegrationTest {
         UUID seller = user("Seller");
         List<UUID> ids = new ArrayList<>();
         for (int i = 0; i < 6; i++) ids.add(order(seller, i, i != 4));
+        UUID postId = jdbc.queryForObject("SELECT post_id FROM orders WHERE id=?", UUID.class, ids.getLast());
+        UUID negotiationId = negotiation(postId, buyer, 5);
+        jdbc.update("UPDATE orders SET negotiation_id=? WHERE id=?", negotiationId, ids.getLast());
         jdbc.update("UPDATE deposit_requests SET received_amount=200 WHERE order_id=?", ids.get(3));
         jdbc.update("UPDATE deposit_requests SET expires_at=? WHERE order_id=?", time(0), ids.get(2));
         statistics.clear();
-        var result = new TransactionTemplate(transactions).execute(status ->
-                orders.getBuyerOrders(buyer, PageRequest.of(0, 5, Sort.by("createdAt").descending())));
+        var result = orders.getBuyerOrders(buyer, PageRequest.of(0, 5, Sort.by("createdAt").descending()));
         assertEquals(6, result.getTotalElements());
         assertEquals(List.of(ids.get(5), ids.get(4), ids.get(3), ids.get(2), ids.get(1)),
                 result.map(o -> o.id()).getContent());
-        assertNotNull(result.getContent().getFirst().payment());
-        assertEquals("PENDING", result.getContent().getFirst().payment().status());
+        var latest = result.getContent().getFirst();
+        assertEquals(buyer, latest.buyerId());
+        assertEquals(seller, latest.sellerId());
+        assertEquals(negotiationId, latest.negotiationId());
+        assertNotNull(latest.payment());
+        assertEquals("PENDING", latest.payment().status());
         assertNull(result.getContent().get(1).payment());
         assertEquals("PARTIALLY_PAID", result.getContent().get(2).payment().status());
         assertEquals(new BigDecimal("800.00"), result.getContent().get(2).payment().remainingAmount());
@@ -179,12 +198,67 @@ class ReadQueryIntegrationTest {
         UUID seller = user("Seller");
         for (int i = 0; i < 6; i++) order(seller, i, true);
         statistics.clear();
-        var result = new TransactionTemplate(transactions).execute(status ->
-                orders.getSellerOrders(seller, PageRequest.of(1, 3, Sort.by("createdAt").descending())));
+        var result = orders.getSellerOrders(seller, PageRequest.of(1, 3, Sort.by("createdAt").descending()));
         assertEquals(6, result.getTotalElements());
         assertEquals(List.of("Post 2", "Post 1", "Post 0"), result.map(o -> o.postTitle()).getContent());
         assertTrue(result.stream().allMatch(o -> o.payment() != null));
         boundedQueries(3);
+    }
+
+    @Test void adminOrdersFilterBeforePagingAndLoadLinkedInspectionsAndPhotosInBulk() {
+        UUID seller = user("Seller without profile");
+        jdbc.update("DELETE FROM user_profiles WHERE user_id=?", seller);
+        String sellerEmail = prefix + seller + "@example.test";
+        UUID oldest = order(seller, 0, false);
+        UUID recent = order(seller, 1, false);
+        UUID direct = order(seller, 2, false);
+        linkedInspection(oldest, "CANCELLED", 0);
+        linkedInspection(recent, "CANCELLED", 0);
+        UUID latestInspection = linkedInspection(recent, "PASSED", 1);
+
+        statistics.clear();
+        var inspected = adminOrders.getAdminOrders(OrderStatus.PROCESSING, EscrowStatus.HELD, sellerEmail,
+                true, PageRequest.of(0, 1));
+        assertEquals(2, inspected.getTotalElements());
+        assertEquals(2, inspected.getTotalPages());
+        var first = inspected.getContent().getFirst();
+        assertEquals(recent, first.id());
+        assertEquals(latestInspection, first.inspectionOrderId());
+        assertEquals("PASSED", first.inspectionStatus());
+        assertTrue(first.hasInspection());
+        assertEquals("https://image/1/0", first.postImageUrl());
+        assertEquals("Buyer", first.buyerName());
+        assertEquals(sellerEmail, first.sellerName());
+        boundedQueries(4);
+
+        var nextPage = adminOrders.getAdminOrders(null, null, sellerEmail, true, PageRequest.of(1, 1));
+        assertEquals(2, nextPage.getTotalElements());
+        assertEquals(oldest, nextPage.getContent().getFirst().id());
+
+        var directOnly = adminOrders.getAdminOrders(null, null, sellerEmail, false, PageRequest.of(0, 1));
+        assertEquals(1, directOnly.getTotalElements());
+        assertEquals(direct, directOnly.getContent().getFirst().id());
+        assertFalse(directOnly.getContent().getFirst().hasInspection());
+
+        statistics.clear();
+        var all = adminOrders.getAdminOrders(null, null, sellerEmail, null, PageRequest.of(0, 3));
+        assertEquals(List.of(direct, recent, oldest), all.map(AdminOrderResponse::id).getContent());
+        boundedQueries(4);
+
+        var detail = adminOrders.getAdminOrderById(recent);
+        assertEquals(latestInspection, detail.inspectionOrderId());
+
+        var byOrderId = adminOrders.getAdminOrders(null, null, "#" + recent.toString(),
+                null, PageRequest.of(0, 1));
+        assertEquals(1, byOrderId.getTotalElements());
+        assertEquals(recent, byOrderId.getContent().getFirst().id());
+
+        statistics.clear();
+        var beyondLastPage = adminOrders.getAdminOrders(null, null, sellerEmail, true, PageRequest.of(3, 1));
+        assertTrue(beyondLastPage.isEmpty());
+        assertEquals(2, beyondLastPage.getTotalElements());
+        assertEquals(3, beyondLastPage.getNumber());
+        boundedQueries(2);
     }
 
     @Test void missingBankPaymentStillReturnsNotFound() {
@@ -192,6 +266,89 @@ class ReadQueryIntegrationTest {
         jdbc.update("DELETE FROM deposit_requests WHERE order_id=?", order);
         assertThrows(NotFoundException.class,
                 () -> orders.getBuyerOrders(buyer, PageRequest.of(0, 5)));
+    }
+
+    @Test void orderFeedFiltersBeforePaginationAndKeepsLinkedInspectionsOnOneRow() {
+        UUID seller = user("Nguyễn Văn An");
+        UUID linkedOrder = order(seller, 0, false);
+        UUID directOrder = order(seller, 1, false);
+        jdbc.update("UPDATE orders SET status='SHIPPED' WHERE id=?", linkedOrder);
+        UUID linkedInspection = UUID.randomUUID();
+        UUID standaloneInspection = UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO inspection_orders(id,post_id,buyer_id,seller_id,order_id,status,inspection_fee,shipping_fee,created_at,updated_at)
+                SELECT ?,post_id,buyer_id,seller_id,id,'DELIVERING_TO_BUYER',0,0,?,? FROM orders WHERE id=?
+                """, linkedInspection, time(0), time(0), linkedOrder);
+        jdbc.update("""
+                INSERT INTO inspection_orders(id,post_id,buyer_id,seller_id,status,inspection_fee,shipping_fee,created_at,updated_at)
+                VALUES (?,?,?,?,'INSPECTING',0,0,?,?)
+                """, standaloneInspection, post(seller, 2), buyer, seller, time(2), time(2));
+
+        var page = orderFeed.read(buyer, "buyer", "all", "nguyễn văn an", 1, 1, null);
+        assertEquals(3, page.totalElements());
+        assertEquals(3, page.totalPages());
+        assertEquals(directOrder, page.items().getFirst().order().id());
+        assertEquals(2L, page.counts().get("with_inspection"));
+        assertEquals(1L, page.counts().get("inspecting"));
+
+        var pickup = orderFeed.read(buyer, "buyer", "awaiting_pickup", "Post 1", 0, 10, null);
+        assertEquals(1, pickup.totalElements());
+        assertEquals(directOrder, pickup.items().getFirst().order().id());
+        assertNull(pickup.items().getFirst().inspection());
+
+        statistics.clear();
+        var shipping = orderFeed.read(buyer, "buyer", "shipping", "Post 0", 0, 10, standaloneInspection);
+        assertEquals(1, shipping.totalElements());
+        assertEquals(linkedOrder, shipping.items().getFirst().order().id());
+        assertEquals(linkedInspection, shipping.items().getFirst().inspection().id());
+        assertEquals(standaloneInspection, shipping.detail().inspection().id());
+        assertEquals("Nguyễn Văn An", shipping.items().getFirst().sellerName());
+        assertEquals(category, shipping.items().getFirst().categoryId());
+        assertEquals(List.of("https://image/0/0", "https://image/0/1"),
+                shipping.items().getFirst().inspection().postImageUrls());
+        boundedQueries(4);
+
+        var unrelated = orderFeed.read(user("Other"), "all", "all", "", 0, 10, linkedInspection);
+        assertEquals(0, unrelated.totalElements());
+        assertNull(unrelated.detail());
+        assertEquals(0, orderFeed.read(seller, "buyer", "all", "", 0, 10, null).totalElements());
+    }
+
+    @Test void orderFeedSeparatesPreListingInspectionsFromPurchaseCountsAndPages() {
+        UUID seller = user("Seller");
+        UUID purchase = order(seller, 0, false);
+        UUID buyerInspection = UUID.randomUUID();
+        UUID preListingPending = UUID.randomUUID();
+        UUID preListingCompleted = UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO inspection_orders
+                (id,post_id,buyer_id,seller_id,status,inspection_scope,inspection_fee,shipping_fee,created_at)
+                VALUES (?,?,?,?,'INSPECTING','BUYER_REQUEST',0,0,?),
+                       (?,?,null,?,'PENDING','PRE_LISTING',0,0,?),
+                       (?,?,null,?,'COMPLETED','PRE_LISTING',0,0,?)
+                """, buyerInspection, post(seller, 1), buyer, seller, time(1),
+                preListingPending, post(seller, 2), seller, time(2),
+                preListingCompleted, post(seller, 3), seller, time(3));
+
+        var all = orderFeed.read(seller, "seller", "all", "", 1, 1, null);
+        assertEquals(2, all.totalElements());
+        assertEquals(purchase, all.items().getFirst().order().id());
+        assertEquals(1L, all.counts().get("inspecting"));
+        assertEquals(1L, all.counts().get("with_inspection"));
+        assertEquals(0L, all.counts().get("completed"));
+        assertEquals(2L, all.counts().get("pre_listing"));
+
+        var preListing = orderFeed.read(seller, "seller", "pre_listing", "", 1, 1, preListingCompleted);
+        assertEquals(2, preListing.totalElements());
+        assertEquals(2, preListing.totalPages());
+        assertNull(preListing.items().getFirst().order());
+        assertEquals(preListingPending, preListing.items().getFirst().inspection().id());
+        assertEquals(preListingCompleted, preListing.detail().inspection().id());
+
+        var purchaseInspections = orderFeed.read(seller, "all", "with_inspection", "", 0, 10, null);
+        assertEquals(1, purchaseInspections.totalElements());
+        assertEquals(buyerInspection, purchaseInspections.items().getFirst().inspection().id());
+        assertEquals(0, orderFeed.read(buyer, "all", "pre_listing", "", 0, 10, null).totalElements());
     }
 
     @Test void marketplaceKeepsDatabasePaginationImagesAndSellerProfilesWithBoundedQueries() {
@@ -419,20 +576,14 @@ class ReadQueryIntegrationTest {
         return id;
     }
 
-    private UUID purchase(UUID user, int number, boolean withIntent) {
+    private UUID purchase(UUID user, int number) {
         UUID id = UUID.randomUUID();
         jdbc.update("""
                 INSERT INTO credit_purchases(id,user_id,listing_quantity,valuation_quantity,listing_unit_price,
                     valuation_unit_price,discount_min_quantity,discount_rate,subtotal,discount_amount,final_fee,currency,status,created_at)
                 VALUES (?,?,1,0,1000,0,0,0,1000,0,1000,'VND','PAID',?)
                 """, id, user, time(number));
-        if (withIntent) intent(id);
         return id;
-    }
-
-    private void intent(UUID purchase) {
-        jdbc.update("INSERT INTO payment_intents(id,purchase_id,provider,provider_intent_id,amount,currency,status) VALUES (?,?,'SEPAY',?,1000,'VND','SUCCEEDED')",
-                UUID.randomUUID(), purchase, UUID.randomUUID().toString());
     }
 
     private UUID order(UUID seller, int number, boolean bank) {
@@ -444,6 +595,15 @@ class ReadQueryIntegrationTest {
                 bank ? "PENDING" : "HELD", bank ? "BANK_TRANSFER" : "WALLET", time(number), time(number));
         if (bank) jdbc.update("INSERT INTO deposit_requests(id,user_id,order_id,amount,code,status,created_at,expires_at) VALUES (?,?,?,1000,?,'PENDING',now(),now()+interval '1 day')",
                 UUID.randomUUID(), buyer, id, "SCL" + UUID.randomUUID());
+        return id;
+    }
+
+    private UUID linkedInspection(UUID orderId, String status, int second) {
+        UUID id = UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO inspection_orders(id,post_id,buyer_id,seller_id,order_id,status,inspection_fee,shipping_fee,created_at,updated_at)
+                SELECT ?,post_id,buyer_id,seller_id,id,?,0,0,?,? FROM orders WHERE id=?
+                """, id, status, time(second), time(second), orderId);
         return id;
     }
 

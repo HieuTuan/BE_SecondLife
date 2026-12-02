@@ -1,9 +1,9 @@
 package com.secondlife.secondlife.scheduler;
 
-import com.secondlife.secondlife.service.impl.*;
 import com.secondlife.secondlife.service.OrderConfirmationService;
 import com.secondlife.secondlife.config.OrderConfirmationProperties;
-import com.secondlife.secondlife.enums.*;
+import com.secondlife.secondlife.enums.EscrowStatus;
+import com.secondlife.secondlife.enums.OrderStatus;
 import com.secondlife.secondlife.repository.OrderRepository;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;

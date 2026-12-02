@@ -3,7 +3,9 @@ package com.secondlife.secondlife.service.impl;
 import com.secondlife.secondlife.dto.response.ListingDraftResponse;
 import com.secondlife.secondlife.entity.Post;
 import com.secondlife.secondlife.enums.NotificationType;
-import com.secondlife.secondlife.exception.*;
+import com.secondlife.secondlife.exception.BadRequestException;
+import com.secondlife.secondlife.exception.ConflictException;
+import com.secondlife.secondlife.exception.NotFoundException;
 import com.secondlife.secondlife.mapper.ListingDraftMapper;
 import com.secondlife.secondlife.repository.PostRepository;
 import com.secondlife.secondlife.service.ListingAccessService;
@@ -11,7 +13,8 @@ import com.secondlife.secondlife.service.ListingPublicationService;
 import com.secondlife.secondlife.service.ListingReviewService;
 import com.secondlife.secondlife.service.NotificationService;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.data.domain.*;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -63,7 +66,9 @@ public class ListingReviewServiceImpl implements ListingReviewService {
             notificationService.notify(
                 post.getUser().getId(),
                 "Tin đăng đã được duyệt",
-                "Tin đăng \"" + post.getTitle() + "\" của bạn đã được duyệt và đang hiển thị trên sàn.",
+                "Tin đăng \"" + post.getTitle() + "\"" + ("PENDING_INSPECTION".equals(post.getStatus())
+                        ? " đã được duyệt nội dung và đang chờ kiểm định."
+                        : " đã được duyệt và đang hiển thị trên sàn."),
                 NotificationType.LISTING,
                 post.getId(),
                 "POST",

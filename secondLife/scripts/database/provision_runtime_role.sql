@@ -32,6 +32,7 @@ DECLARE
     owner_id oid;
     object record;
     required_privileges text;
+    app_views constant text[] := ARRAY['inspection_hub_payouts', 'system_wallet_statement'];
     -- Review new migration tables here. Never grant on ALL TABLES or unknown/platform tables.
     app_tables constant text[] := ARRAY[
         'ai_chat_messages', 'ai_chat_sessions', 'ai_price_estimates',
@@ -44,6 +45,7 @@ DECLARE
         'items', 'negotiations', 'notifications', 'order_commission_snapshots',
         'order_confirmation_penalties', 'order_settlements', 'orders', 'password_reset_tokens',
         'payment_callback_events', 'payment_intents', 'permission_assignable_roles', 'permissions',
+        'policy_version_audits', 'policy_versions',
         'post_images', 'posts', 'refresh_tokens', 'report_evidence_uploads', 'report_submissions',
         'reputation_incidents', 'reputation_order_faults', 'reputation_order_outcomes',
         'return_shipping_fees', 'role_permission_audit', 'role_permissions', 'roles',
@@ -51,9 +53,11 @@ DECLARE
         'seller_verification_events', 'seller_verifications', 'sepay_transfer_receipts',
         'shipment_events', 'shipments', 'shipping_pickup_addresses', 'shipping_quotes',
         'system_order_funds', 'system_wallet_transactions', 'system_wallets', 'topup_packages',
-        'user_device_tokens', 'user_profiles', 'user_reports', 'user_role_audit', 'user_roles',
-        'user_wallets', 'users', 'video_upload_sessions', 'video_verification_windows',
-        'wallet_transactions', 'wallet_withdrawals'
+        'user_bank_account_history', 'user_bank_accounts', 'user_device_tokens',
+        'user_policy_acceptance_events', 'user_policy_acceptances', 'user_profiles',
+        'user_reports', 'user_role_audit', 'user_roles', 'user_wallets', 'users',
+        'video_upload_sessions', 'video_verification_windows', 'wallet_transactions', 'wallet_withdrawals',
+        'withdrawal_mobile_upload_sessions'
     ];
 BEGIN
     IF runtime_name = '' OR octet_length(runtime_name) > 63
@@ -133,6 +137,13 @@ BEGIN
     END LOOP;
 
     FOR object IN
+        SELECT relname FROM pg_class
+        WHERE relnamespace = schema_id AND relkind = 'v' AND relname = ANY(app_views)
+    LOOP
+        EXECUTE format('GRANT SELECT ON TABLE %I.%I TO %I', schema_name, object.relname, runtime_name);
+    END LOOP;
+
+    FOR object IN
         SELECT DISTINCT s.relname FROM pg_class s JOIN pg_depend d ON d.objid = s.oid
         JOIN pg_class t ON t.oid = d.refobjid
         WHERE s.relnamespace = schema_id AND s.relkind = 'S'
@@ -147,7 +158,7 @@ BEGIN
     END IF;
     -- Check effective ACLs as well as direct ACLs, including column grants on private/history tables.
     FOR object IN
-        SELECT oid, relname FROM pg_class
+        SELECT oid, relname, relkind FROM pg_class
         WHERE relnamespace = schema_id AND relkind IN ('r', 'p', 'v', 'm', 'f')
     LOOP
         IF has_table_privilege(runtime_id, object.oid, 'TRUNCATE,REFERENCES,TRIGGER')
@@ -158,7 +169,12 @@ BEGIN
                'SELECT WITH GRANT OPTION,INSERT WITH GRANT OPTION,UPDATE WITH GRANT OPTION,DELETE WITH GRANT OPTION') THEN
             RAISE EXCEPTION 'Unsafe effective structural/grant privileges on %.%', schema_name, object.relname;
         END IF;
-        IF NOT object.relname = ANY(app_tables)
+        IF object.relkind = 'v' AND object.relname = ANY(app_views) THEN
+            IF has_table_privilege(runtime_id, object.oid, 'INSERT,UPDATE,DELETE')
+               OR has_any_column_privilege(runtime_id, object.oid, 'INSERT,UPDATE') THEN
+                RAISE EXCEPTION 'Runtime can modify read-only view %.%', schema_name, object.relname;
+            END IF;
+        ELSIF NOT object.relname = ANY(app_tables)
            AND (has_table_privilege(runtime_id, object.oid, 'SELECT,INSERT,UPDATE,DELETE')
                 OR has_any_column_privilege(runtime_id, object.oid, 'SELECT,INSERT,UPDATE')) THEN
             RAISE EXCEPTION 'Runtime can access unreviewed/history table %.%; remove extra/PUBLIC grants first', schema_name, object.relname;

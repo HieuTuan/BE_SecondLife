@@ -102,6 +102,25 @@ class SellerOnboardingServiceTest {
         verify(shipping).savePickup(userId,canonical);
     }
 
+    @Test void verifiedSellerCanMoveWarehouseWithoutChangingShopVerification() {
+        var seller = new User();
+        seller.addRole(new com.secondlife.secondlife.entity.Role("SELLER", "Seller", "Seller"));
+        when(users.findByIdForRoleUpdate(userId)).thenReturn(Optional.of(seller));
+        var verifiedAt = Instant.now();
+        row.setEmailVerifiedAt(verifiedAt);
+        var request = new SellerPickupAddressRequest(address.name(), address.phone(),
+                new BigDecimal("10.7801"), new BigDecimal("106.7019"));
+        var moved = new ShippingAddress(request.name(), request.phone(), "Kho mới tại TP.HCM",
+                request.latitude(), request.longitude());
+        when(pickupAddresses.resolve(request)).thenReturn(moved);
+
+        var result = service.save(userId, new SellerOnboardingRequest(row.getShopName(), request, row.getEmail(), row.getPhone()));
+
+        assertEquals(verifiedAt, row.getEmailVerifiedAt());
+        assertEquals(moved.address(), result.pickupAddress().address());
+        verify(shipping).savePickup(userId, moved);
+    }
+
     @Test void savesNormalizedInformationAndInvalidatesConfirmationWhenChanged() {
         row.setEmailVerifiedAt(Instant.now());
         row.setEmailOtpHash(passwords.encode("123456"));
@@ -121,7 +140,7 @@ class SellerOnboardingServiceTest {
         verify(onboarding, never()).save(any());
     }
 
-    @Test void changingPickupCoordinatesInvalidatesEmailConfirmation() {
+    @Test void changingDraftPickupCoordinatesKeepsEmailConfirmation() {
         var original = new ShippingAddress("Seller", "0901234567", "123 Street, HCMC", new BigDecimal("10.7756"), new BigDecimal("106.7019"));
         row.setPickupAddressJson(mapper.writeValueAsString(original));
         row.setPickupProvinceId(null);
@@ -134,7 +153,8 @@ class SellerOnboardingServiceTest {
 
         assertEquals(new BigDecimal("10.78"), result.pickupAddress().latitude());
         assertEquals(new BigDecimal("106.7019"), result.pickupAddress().longitude());
-        assertFalse(result.emailVerified());
+        assertTrue(result.emailVerified());
+        verifyNoInteractions(shipping);
         assertNull(row.getPickupProvinceId());
         assertNull(row.getPickupWardId());
         verify(onboarding).save(row);
@@ -180,15 +200,43 @@ class SellerOnboardingServiceTest {
         verifyNoInteractions(mailer);
     }
 
-    @Test void correctCodeEnablesEkycAndSavesPickupAddress() {
+    @Test void correctCodeEnablesEkycWithoutPublishingPickupAddress() {
         pendingCode();
         var result = service.verifyEmailCode(userId, "123456");
         assertTrue(result.emailVerified());
         assertTrue(result.canStartEkyc());
         assertEquals("EKYC", result.nextStep());
         assertNull(row.getEmailOtpHash());
-        verify(shipping).savePickup(userId, address);
+        verifyNoInteractions(shipping);
         assertThrows(ConflictException.class, () -> service.verifyEmailCode(userId, "123456"));
+    }
+
+    @Test void otpCanBeVerifiedWithoutPickupAndAddingMapLocationKeepsVerification() {
+        row.setPickupAddressJson(null);
+        pendingCode();
+        var verified = service.verifyEmailCode(userId, "123456");
+        assertTrue(verified.emailVerified());
+        assertFalse(verified.canStartEkyc());
+        assertNull(verified.pickupAddress());
+        assertThrows(BadRequestException.class, () -> service.requireCompleted(userId));
+        verifyNoInteractions(shipping);
+
+        var completed = service.save(userId, new SellerOnboardingRequest("Shop A", pickupRequest, row.getEmail(), row.getPhone()));
+        assertTrue(completed.canStartEkyc());
+        assertEquals(address, completed.pickupAddress());
+        verifyNoInteractions(shipping);
+
+        service.savePickupAfterApproval(userId);
+        verify(shipping).savePickup(userId, address);
+    }
+
+    @Test void aShopDraftCanBeCreatedWithoutGeocoding() {
+        when(onboarding.findById(userId)).thenReturn(Optional.empty());
+        var result = service.save(userId, new SellerOnboardingRequest("Shop A", null, "shop@example.test", "+84976404178"));
+        assertNull(result.pickupAddress());
+        assertFalse(result.canStartEkyc());
+        assertEquals("EMAIL_VERIFICATION", result.nextStep());
+        verifyNoInteractions(pickupAddresses, shipping);
     }
 
     @Test void incorrectCodesPersistAttemptsAndLockOutCorrectCodeAtLimit() {
@@ -213,6 +261,33 @@ class SellerOnboardingServiceTest {
         service.save(userId, new SellerOnboardingRequest("Changed shop", pickupRequest, row.getEmail(), row.getPhone()));
         assertThrows(BadRequestException.class, () -> service.verifyEmailCode(userId, "123456"));
         verifyNoInteractions(shipping);
+    }
+
+    @Test void verifiedAccountEmailSkipsRedundantOnboardingOtp() {
+        User verifiedUser = new User();
+        verifiedUser.setEmail("tuannhse182788@fpt.edu.vn");
+        verifiedUser.setEmailVerified(true);
+        when(users.findByIdForRoleUpdate(userId)).thenReturn(Optional.of(verifiedUser));
+
+        var result = service.save(userId, new SellerOnboardingRequest("Gian Hang A", pickupRequest, "tuannhse182788@fpt.edu.vn", "+84976404178"));
+
+        assertTrue(result.emailVerified());
+        assertTrue(result.canStartEkyc());
+        assertEquals("EKYC", result.nextStep());
+        assertDoesNotThrow(() -> service.requireCompleted(userId));
+        assertThrows(ConflictException.class, () -> service.sendEmailCode(userId));
+        verifyNoInteractions(mailer);
+    }
+
+    @Test void changingShopNameOrPhoneKeepsAlreadyVerifiedSameEmail() {
+        var verifiedAt = Instant.now().minusSeconds(60);
+        row.setEmailVerifiedAt(verifiedAt);
+
+        var result = service.save(userId, new SellerOnboardingRequest("Ten Moi Hon", pickupRequest, row.getEmail(), "0912345678"));
+
+        assertTrue(result.emailVerified());
+        assertEquals(verifiedAt, row.getEmailVerifiedAt());
+        assertTrue(result.canStartEkyc());
     }
 
     private void pendingCode() {

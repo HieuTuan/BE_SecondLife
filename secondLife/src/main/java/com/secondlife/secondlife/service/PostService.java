@@ -9,6 +9,7 @@ import com.secondlife.secondlife.dto.response.PostDto;
 import com.secondlife.secondlife.dto.response.PostFinalizeResponse;
 import com.secondlife.secondlife.dto.response.PostInitResponse;
 import com.secondlife.secondlife.dto.response.PostSubmitResponse;
+
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 
@@ -23,6 +24,8 @@ public interface PostService {
     PostFinalizeResponse regenerateChatAndDescription(UUID userId, UUID sessionId, String message);
 
     PostSubmitResponse submitPost(UUID userId, UUID postId, PostSubmitRequest request);
+
+    PostDto publishInspectedPost(UUID userId, UUID postId);
 
     String suggestTitle(UUID userId, UUID postId, String context);
 
@@ -43,6 +46,8 @@ public interface PostService {
     PostDto getPostDetail(UUID postId);
 
     PostDto getMyPostDetail(UUID userId, UUID postId);
+
+    PostDto reclassifyItem(UUID userId, UUID postId, UUID itemId);
 
     Page<PostDto> getMyPosts(UUID userId, Pageable pageable);
 }

@@ -1,7 +1,17 @@
 package com.secondlife.secondlife.entity;
 
-import jakarta.persistence.*;
-import lombok.*;
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.FetchType;
+import jakarta.persistence.GeneratedValue;
+import jakarta.persistence.GenerationType;
+import jakarta.persistence.Id;
+import jakarta.persistence.JoinColumn;
+import jakarta.persistence.ManyToOne;
+import jakarta.persistence.Table;
+import lombok.Getter;
+import lombok.NoArgsConstructor;
+import lombok.Setter;
 
 import java.util.UUID;
 import java.time.Instant;
@@ -18,10 +28,16 @@ public class ShippingQuote {
     private UUID id;
     @Column(nullable = false)
     private String provider = "LALAMOVE";
-    @Column(nullable = false)
+    @Column(name = "buyer_id", nullable = false)
     private UUID buyerId;
-    @Column(nullable = false)
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "buyer_id", insertable = false, updatable = false)
+    private User buyer;
+    @Column(name = "post_id", nullable = false)
     private UUID postId;
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "post_id", insertable = false, updatable = false)
+    private Post post;
     @Column(nullable = false)
     private String leg = "SELLER_TO_BUYER";
     @Column(nullable = false, columnDefinition = "TEXT")

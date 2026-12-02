@@ -5,15 +5,21 @@ import com.secondlife.secondlife.dto.response.ReportEvidenceContent;
 import com.secondlife.secondlife.dto.response.ReportEvidenceMetadataResponse;
 import com.secondlife.secondlife.mapper.VideoUploadMapper;
 import com.secondlife.secondlife.dto.response.ReportEvidenceUploadResponse;
-import com.secondlife.secondlife.exception.*;
+import com.secondlife.secondlife.exception.BadRequestException;
+import com.secondlife.secondlife.exception.ConflictException;
+import com.secondlife.secondlife.exception.ForbiddenException;
+import com.secondlife.secondlife.exception.NotFoundException;
 import org.springframework.beans.factory.annotation.Value;
 import com.secondlife.secondlife.repository.ReportEvidenceRepository;
 import com.secondlife.secondlife.integration.storage.ReportEvidenceStorage;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.*;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 import java.io.IOException;
-import java.util.*;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
 
 @Service("reportEvidenceService")
 public class ReportEvidenceServiceImpl implements ReportEvidenceService {
@@ -28,7 +34,9 @@ public class ReportEvidenceServiceImpl implements ReportEvidenceService {
     }
     @Transactional
     public ReportEvidenceUploadResponse upload(UUID ownerId,MultipartFile file) {
-        if(file==null || file.isEmpty() || file.getSize()>maxBytes) throw new BadRequestException("Evidence image is empty or exceeds the upload size limit");
+        if (file == null || file.isEmpty()) throw new BadRequestException("Ảnh bằng chứng đang trống.");
+        if (file.getSize() >= 5_000_000) throw new BadRequestException("Ảnh bằng chứng phải có dung lượng dưới 5 MB.");
+        if (file.getSize() > maxBytes) throw new BadRequestException("Ảnh bằng chứng vượt giới hạn tải lên của máy chủ.");
         if(!Set.of("image/jpeg","image/png","image/webp").contains(String.valueOf(file.getContentType())))
             throw new BadRequestException("Evidence supports JPEG, PNG and WEBP images");
         try {
@@ -54,8 +62,9 @@ public class ReportEvidenceServiceImpl implements ReportEvidenceService {
     @Transactional(readOnly=true)
     public void requireReadable(UUID actorId,boolean reviewer,UUID evidenceId) {
         var upload=evidence.findUploadById(evidenceId).orElseThrow(() -> new NotFoundException("Report evidence not found"));
-        if(!actorId.equals(upload.ownerId()) && (!reviewer || upload.reportId()==null))
-            throw new ForbiddenException("You cannot read this report evidence");
+        if (actorId.equals(upload.ownerId()) || (reviewer && upload.reportId() != null)) return;
+        if (upload.reportId() != null && evidence.isInitialBuyerEvidenceForSeller(evidenceId, actorId)) return;
+        throw new ForbiddenException("You cannot read this report evidence");
     }
     @Transactional(readOnly=true)
     public ReportEvidenceMetadataResponse metadata(UUID actorId,boolean reviewer,UUID evidenceId) {

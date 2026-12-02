@@ -30,7 +30,7 @@ class MapStructMapperTest {
     }
 
     @Test
-    void postProjectionKeepsSellerAddressAndCopiesImages() {
+    void postProjectionUsesListingPickupAddressAndCopiesImages() {
         User user = user("seller@example.test");
         UserProfile profile = new UserProfile();
         profile.setFullName("Seller");
@@ -41,16 +41,17 @@ class MapStructMapperTest {
         user.setProfile(profile);
         Post post = new Post();
         post.setUser(user);
+        post.setSellerPickupAddress("45 Warehouse Street, City");
         post.getImages().add(new PostImage("first.jpg", "fingerprint"));
         var mapper = context.getBean(PostMapper.class);
 
         var response = mapper.toResponse(post);
         assertEquals(user.getId(), response.user().id());
-        assertEquals("12 Main Street, Ward 1, City", response.user().address());
+        assertEquals("45 Warehouse Street, City", response.user().address());
         assertEquals("first.jpg", response.imageUrls().getFirst());
         post.getImages().clear();
         assertEquals("first.jpg", response.imageUrls().getFirst());
-        assertEquals(response.user().address(), mapper.toMarketplaceResponse(post).sellerAddress());
+        assertEquals(response.user().address(), mapper.toMarketplaceResponse(post, false, null, null, null).sellerAddress());
     }
 
     @Test
@@ -65,10 +66,16 @@ class MapStructMapperTest {
         order.setVideoCleanupStatus("CLEANED");
         order.setStatus("COMPLETED");
         order.setNote("Inspection note");
+        order.setInspectorConfirmed(true);
+        order.setInspectorConfirmedAt(java.time.Instant.parse("2026-11-18T00:00:00Z"));
+        order.setAssignmentLocked(true);
 
         var response = context.getBean(InspectionOrderMapper.class).toResponse(order);
         assertEquals("COMPLETED", response.status());
         assertEquals("Inspection note", response.note());
+        assertTrue(response.inspectorConfirmed());
+        assertEquals(order.getInspectorConfirmedAt(), response.inspectorConfirmedAt());
+        assertTrue(response.assignmentLocked());
         assertEquals("CLEANED", response.videoCleanupStatus());
         assertNull(response.buyerName());
         assertNull(response.sellerName());

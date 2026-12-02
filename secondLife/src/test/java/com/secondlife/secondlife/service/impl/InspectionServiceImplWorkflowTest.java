@@ -1,31 +1,81 @@
 package com.secondlife.secondlife.service.impl;
 
-import tools.jackson.databind.ObjectMapper;
-import com.secondlife.secondlife.dto.request.*;
-import com.secondlife.secondlife.dto.response.*;
-import com.secondlife.secondlife.entity.*;
-import com.secondlife.secondlife.enums.*;
+import com.secondlife.secondlife.dto.request.InspectionAppealRequest;
+import com.secondlife.secondlife.dto.request.InspectionAppointmentCounterRequest;
+import com.secondlife.secondlife.dto.request.InspectionAppointmentRequest;
+import com.secondlife.secondlife.enums.InspectionAppointmentShift;
+import com.secondlife.secondlife.dto.request.InspectionBuyerRespondRequest;
+import com.secondlife.secondlife.dto.request.InspectionBuyRequest;
+import com.secondlife.secondlife.dto.request.InspectionRejectPurchaseRequest;
+import com.secondlife.secondlife.dto.request.InspectionResultRequest;
+import com.secondlife.secondlife.dto.request.InspectionStartRequest;
+import com.secondlife.secondlife.dto.request.InspectionSellerRespondRequest;
+import com.secondlife.secondlife.dto.request.ShippingAddress;
+import com.secondlife.secondlife.dto.response.InspectionOrderResponse;
+import com.secondlife.secondlife.dto.response.InspectionQuoteResponse;
+import com.secondlife.secondlife.entity.InspectionOrder;
+import com.secondlife.secondlife.entity.Negotiation;
+import com.secondlife.secondlife.entity.Post;
+import com.secondlife.secondlife.entity.Role;
+import com.secondlife.secondlife.entity.Shipment;
+import com.secondlife.secondlife.entity.User;
+import com.secondlife.secondlife.enums.InspectionAppealStatus;
+import com.secondlife.secondlife.enums.InspectionAppointmentStatus;
+import com.secondlife.secondlife.enums.InspectionFeePayer;
+import com.secondlife.secondlife.enums.InspectionOrderStatus;
+import com.secondlife.secondlife.enums.InspectionOrderType;
+import com.secondlife.secondlife.enums.InspectionScope;
+import com.secondlife.secondlife.enums.InspectionSettlementOutcome;
+import com.secondlife.secondlife.enums.NegotiationStatus;
+import com.secondlife.secondlife.enums.NotificationType;
+import com.secondlife.secondlife.exception.BadRequestException;
 import com.secondlife.secondlife.exception.ConflictException;
+import com.secondlife.secondlife.exception.ForbiddenException;
 import com.secondlife.secondlife.integration.ai.AiChatGateway;
+import com.secondlife.secondlife.mapper.InspectionCenterProfileMapper;
 import com.secondlife.secondlife.mapper.InspectionOrderMapper;
 import com.secondlife.secondlife.mapper.InspectionSealLogMapper;
 import com.secondlife.secondlife.mapper.UserMapper;
-import com.secondlife.secondlife.repository.*;
-import com.secondlife.secondlife.service.*;
+import com.secondlife.secondlife.repository.InspectionOrderRepository;
+import com.secondlife.secondlife.repository.InspectionSealLogRepository;
+import com.secondlife.secondlife.repository.InspectionShippingQuoteRepository;
+import com.secondlife.secondlife.repository.NegotiationRepository;
+import com.secondlife.secondlife.repository.OrderRepository;
+import com.secondlife.secondlife.repository.PostRepository;
+import com.secondlife.secondlife.repository.RoleRepository;
+import com.secondlife.secondlife.repository.ShipmentRepository;
+import com.secondlife.secondlife.repository.UserRepository;
+import com.secondlife.secondlife.service.CommissionService;
+import com.secondlife.secondlife.service.InspectionFeeSettlementService;
+import com.secondlife.secondlife.service.InspectionOrderChecklistService;
+import com.secondlife.secondlife.service.InspectionPricingService;
+import com.secondlife.secondlife.service.ListingPublicationService;
+import com.secondlife.secondlife.service.NotificationService;
+import com.secondlife.secondlife.service.PaidOrderService;
+import com.secondlife.secondlife.service.SellerReputationService;
+import com.secondlife.secondlife.service.ShippingQuoteService;
+import com.secondlife.secondlife.service.TamperSealService;
+import com.secondlife.secondlife.service.WalletService;
+
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.Mock;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.mockito.Mock;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Optional;
-import java.util.Set;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -50,6 +100,9 @@ class InspectionServiceImplWorkflowTest {
 
     @Mock
     private ShipmentRepository shipments;
+
+    @Mock
+    private InspectionShippingQuoteRepository inspectionShippingQuotes;
 
     @Mock
     private UserRepository userRepository;
@@ -123,6 +176,7 @@ class InspectionServiceImplWorkflowTest {
                 orderRepository,
                 negotiationRepository,
                 shipments,
+                inspectionShippingQuotes,
                 userRepository,
                 roleRepository,
                 passwordEncoder,
@@ -140,11 +194,14 @@ class InspectionServiceImplWorkflowTest {
                 inspectionSealLogRepository,
                 tamperSealService,
                 googleChatGateway,
+                mock(InspectionCenterProfileMapper.class),
                 inspectionOrderMapper,
                 inspectionSealLogMapper,
                 24,
                 new BigDecimal("0.05"), // 5% commitment deposit
-                new BigDecimal("500000")
+                new BigDecimal("500000"),
+                mock(InspectionOrderChecklistService.class),
+                "test-cloud"
         );
 
         buyer = new User();
@@ -185,6 +242,228 @@ class InspectionServiceImplWorkflowTest {
     }
 
     @Test
+    void assignmentExposesCustomerStatusAndNotifiesBothParties() {
+        order.setInspector(null);
+        order.setStatus("CONFIRMED_PENDING_DISPATCH");
+        User center = new User();
+        center.setId(UUID.randomUUID());
+        center.addRole(new Role("INSPECTION_CENTER", "Center", null));
+        order.setInspectionCenter(center);
+        inspector.setManager(center);
+        inspector.addRole(new Role("INSPECTOR", "Inspector", null));
+        when(inspectionOrderRepository.findByIdForUpdate(order.getId())).thenReturn(Optional.of(order));
+        when(inspectionOrderRepository.save(order)).thenReturn(order);
+        when(userRepository.findById(inspector.getId())).thenReturn(Optional.of(inspector));
+        when(userRepository.findById(center.getId())).thenReturn(Optional.of(center));
+        when(inspectionOrderMapper.toResponse(order)).thenAnswer(invocation ->
+                InspectionOrderResponse.builder().status(order.getStatus()).inspectorId(order.getInspector().getId()).build());
+
+        InspectionOrderResponse result = service.assignInspector(order.getId(), inspector.getId(), center.getId());
+
+        assertEquals("DISPATCHED", order.getStatus());
+        assertEquals("INSPECTING", objectMapper.valueToTree(result).get("customerStatus").asText());
+        verify(notificationService).notifyInApp(eq(buyer.getId()), any(), any(), eq(NotificationType.INSPECTION),
+                eq(order.getId()), eq("INSPECTION_ORDER"), eq("/buyer/inspections/" + order.getId()));
+        verify(notificationService).notifyInApp(eq(seller.getId()), any(), any(), eq(NotificationType.INSPECTION),
+                eq(order.getId()), eq("INSPECTION_ORDER"), eq("/seller/inspections/" + order.getId()));
+
+        order.setStatus("INSPECTING");
+        assertThrows(ConflictException.class,
+                () -> service.assignInspector(order.getId(), inspector.getId(), center.getId()));
+
+        assertEquals("INSPECTING", order.getStatus());
+        verify(notificationService, times(2)).notifyInApp(any(), any(), any(), eq(NotificationType.INSPECTION), any(), any(), any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"AT_CENTER", "AT_HOME"})
+    void confirmationLocksAssignmentOnceAndPreservesInspectionSchedule(InspectionOrderType type) {
+        order.setOrderType(type);
+        order.setStatus("DISPATCHED");
+        order.setAppointmentStatus(InspectionAppointmentStatus.CONFIRMED);
+        Instant appointment = Instant.now().plusSeconds(3600);
+        order.setAppointmentScheduledAt(appointment);
+        when(inspectionOrderRepository.findByIdForUpdate(order.getId())).thenReturn(Optional.of(order));
+        when(inspectionOrderRepository.save(order)).thenReturn(order);
+
+        service.confirmTask(inspector.getId(), order.getId());
+        Instant confirmedAt = order.getInspectorConfirmedAt();
+        service.confirmTask(inspector.getId(), order.getId());
+
+        assertTrue(order.getInspectorConfirmed());
+        assertTrue(order.getAssignmentLocked());
+        assertNotNull(confirmedAt);
+        assertEquals(confirmedAt, order.getInspectorConfirmedAt());
+        assertEquals("DISPATCHED", order.getStatus());
+        assertEquals(appointment, order.getAppointmentScheduledAt());
+        assertNull(order.getHomeCheckedInAt());
+        verify(inspectionOrderRepository, times(2)).findByIdForUpdate(order.getId());
+        verify(inspectionOrderRepository).save(order);
+    }
+
+    @Test
+    void onlyTheAssignedTechnicianCanConfirmAndPendingOrdersRemainUnconfirmed() {
+        when(inspectionOrderRepository.findByIdForUpdate(order.getId())).thenReturn(Optional.of(order));
+
+        assertThrows(ForbiddenException.class, () -> service.confirmTask(buyer.getId(), order.getId()));
+        assertThrows(ConflictException.class, () -> service.confirmTask(inspector.getId(), order.getId()));
+        order.setInspector(null);
+        assertThrows(ForbiddenException.class, () -> service.confirmTask(inspector.getId(), order.getId()));
+
+        assertFalse(order.getAssignmentLocked());
+        assertFalse(order.getInspectorConfirmed());
+        assertNull(order.getInspectorConfirmedAt());
+        verify(inspectionOrderRepository, never()).save(any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"INSPECTING", "INSPECTION_IN_PROGRESS", "PASSED", "FAILED", "COMPLETED",
+            "DELIVERING_TO_BUYER", "DISPUTED", "CANCELLED", "PAYMENT_EXPIRED"})
+    void assignmentRejectsStartedAndFinalizedOrdersEvenWithoutConfirmationFields(String state) {
+        order.setStatus(state);
+        order.setInspectorConfirmed(null);
+        order.setAssignmentLocked(null);
+        inspector.addRole(new Role("INSPECTOR", "Inspector", null));
+        when(userRepository.findById(inspector.getId())).thenReturn(Optional.of(inspector));
+        when(inspectionOrderRepository.findByIdForUpdate(order.getId())).thenReturn(Optional.of(order));
+
+        assertThrows(ConflictException.class, () -> service.assignInspector(order.getId(), inspector.getId()));
+        verify(inspectionOrderRepository, never()).save(any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"confirmed", "locked", "confirmedAt", "checkedIn"})
+    void assignmentRejectsEveryRecordedAcceptanceSignal(String signal) {
+        order.setStatus("DISPATCHED");
+        switch (signal) {
+            case "confirmed" -> order.setInspectorConfirmed(true);
+            case "locked" -> order.setAssignmentLocked(true);
+            case "confirmedAt" -> order.setInspectorConfirmedAt(Instant.now());
+            case "checkedIn" -> order.setHomeCheckedInAt(Instant.now());
+        }
+        inspector.addRole(new Role("INSPECTOR", "Inspector", null));
+        when(userRepository.findById(inspector.getId())).thenReturn(Optional.of(inspector));
+        when(inspectionOrderRepository.findByIdForUpdate(order.getId())).thenReturn(Optional.of(order));
+
+        assertThrows(ConflictException.class, () -> service.assignInspector(order.getId(), inspector.getId()));
+        assertEquals(inspector, order.getInspector());
+        verify(inspectionOrderRepository, never()).save(any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"confirm", "start", "result"})
+    void anotherHubTechnicianCannotTakeOverAfterAcceptance(String action) {
+        User anotherInspector = new User();
+        anotherInspector.setId(UUID.randomUUID());
+        anotherInspector.addRole(new Role("INSPECTOR", "Inspector", null));
+        order.setStatus("DISPATCHED");
+        order.setInspectorConfirmed(true);
+        order.setInspectorConfirmedAt(Instant.now());
+        order.setAssignmentLocked(true);
+        when(inspectionOrderRepository.findByIdForUpdate(order.getId())).thenReturn(Optional.of(order));
+
+        if ("confirm".equals(action)) {
+            assertThrows(ForbiddenException.class,
+                    () -> service.confirmTask(anotherInspector.getId(), order.getId()));
+        } else {
+            when(userRepository.findById(anotherInspector.getId())).thenReturn(Optional.of(anotherInspector));
+            if ("start".equals(action)) {
+                assertThrows(ConflictException.class,
+                        () -> service.startInspection(anotherInspector.getId(), order.getId(), null));
+            } else {
+                assertThrows(ConflictException.class,
+                        () -> service.submitResult(order.getId(), anotherInspector.getId(),
+                                resultWithPhotos(List.of(proofPhoto()))));
+            }
+        }
+        assertEquals(inspector, order.getInspector());
+        assertEquals("DISPATCHED", order.getStatus());
+        verify(inspectionOrderRepository, never()).save(any());
+    }
+
+    @Test
+    void assignedHubTechnicianCanStartAfterConfirmation() {
+        order.setStatus("DISPATCHED");
+        when(inspectionOrderRepository.findByIdForUpdate(order.getId())).thenReturn(Optional.of(order));
+        when(inspectionOrderRepository.save(order)).thenReturn(order);
+
+        service.confirmTask(inspector.getId(), order.getId());
+        Instant confirmedAt = order.getInspectorConfirmedAt();
+        service.startInspection(inspector.getId(), order.getId(), null);
+
+        assertEquals("INSPECTING", order.getStatus());
+        assertTrue(order.getInspectorConfirmed());
+        assertTrue(order.getAssignmentLocked());
+        assertEquals(confirmedAt, order.getInspectorConfirmedAt());
+    }
+
+    @Test
+    void customerStatusKeepsUnassignedAppointmentsAndTerminalResults() {
+        assertEquals("SCHEDULED", InspectionOrderResponse.builder().status("SCHEDULED").build().customerStatus());
+        assertEquals("SCHEDULED", InspectionOrderResponse.builder().orderType(InspectionOrderType.AT_HOME)
+                .status("SCHEDULED").inspectorId(inspector.getId()).build().customerStatus());
+        assertEquals("INSPECTING", InspectionOrderResponse.builder().status("SCHEDULED").inspectorId(inspector.getId()).build().customerStatus());
+        assertEquals("PASSED", InspectionOrderResponse.builder().status("PASSED").inspectorId(inspector.getId()).build().customerStatus());
+    }
+
+    @Test
+    void finalizedLegacyInspectionCannotBeRestartedReassignedOrGivenANewSeal() {
+        order.setStatus("FAILED");
+        order.setChecklistSnapshotJson(null);
+        inspector.addRole(new Role("INSPECTOR", "Inspector", null));
+        when(inspectionOrderRepository.findByIdForUpdate(order.getId())).thenReturn(Optional.of(order));
+        when(userRepository.findById(inspector.getId())).thenReturn(Optional.of(inspector));
+
+        assertThrows(ConflictException.class, () -> service.startInspection(inspector.getId(), order.getId(), null));
+        assertThrows(ConflictException.class, () -> service.assignInspector(order.getId(), inspector.getId()));
+        order.setOrderType(InspectionOrderType.AT_HOME);
+        assertThrows(ConflictException.class, () -> service.generateSealForOrder(inspector.getId(), order.getId()));
+        assertThrows(ConflictException.class, () -> service.scheduleAppointment(seller.getId(), order.getId(), null));
+
+        assertEquals("FAILED", order.getStatus());
+        verify(inspectionOrderRepository, never()).save(any(InspectionOrder.class));
+    }
+
+    @Test
+    @DisplayName("WP-Appointment: Người bán có thể hẹn lại lịch mới khi đang có đề xuất COUNTERED_BY_CENTER")
+    void testSellerCanRescheduleWhenCounteredByCenter() {
+        order.setOrderType(InspectionOrderType.AT_HOME);
+        order.setStatus("CONFIRMED_PENDING_DISPATCH");
+        order.setAppointmentStatus(InspectionAppointmentStatus.COUNTERED_BY_CENTER);
+        order.setBuyerPaidAt(Instant.now());
+        User center = new User();
+        center.setId(UUID.randomUUID());
+        center.addRole(new Role("INSPECTION_CENTER", "Center", null));
+        order.setInspectionCenter(center);
+
+        Instant tomorrow9Am = ZonedDateTime.now(ZoneId.of("Asia/Ho_Chi_Minh"))
+                .plusDays(2)
+                .withHour(9)
+                .withMinute(0)
+                .withSecond(0)
+                .withNano(0)
+                .toInstant();
+
+        when(inspectionOrderRepository.findByIdForUpdate(order.getId())).thenReturn(Optional.of(order));
+        when(inspectionOrderMapper.toResponse(order)).thenAnswer(inv ->
+                InspectionOrderResponse.builder()
+                        .appointmentStatus(order.getAppointmentStatus())
+                        .appointmentScheduledAt(order.getAppointmentScheduledAt())
+                        .build());
+
+        InspectionAppointmentRequest req = new InspectionAppointmentRequest(tomorrow9Am, InspectionAppointmentShift.MORNING, "Tôi hẹn lại ca sáng");
+        InspectionOrderResponse resp = service.scheduleAppointment(seller.getId(), order.getId(), req);
+
+        assertEquals(InspectionAppointmentStatus.PENDING_CENTER_CONFIRMATION, resp.appointmentStatus());
+        assertEquals(tomorrow9Am, order.getAppointmentScheduledAt());
+        assertEquals(InspectionAppointmentShift.MORNING, order.getAppointmentShift());
+        assertNull(order.getCounterScheduledAt());
+        assertNull(order.getCounterShift());
+        assertNull(order.getCounterNote());
+        verify(notificationService).notifyInApp(eq(center.getId()), any(), any(), eq(NotificationType.INSPECTION), eq(order.getId()), any(), any());
+    }
+
+    @Test
     @DisplayName("WP-1: Không thể tạo đơn mới nếu bài đăng đang có đơn kiểm định ACTIVE")
     void testRequestInspectionThrowsConflictWhenActiveOrderExists() {
         when(postRepository.findByIdForUpdate(post.getId())).thenReturn(Optional.of(post));
@@ -199,17 +478,23 @@ class InspectionServiceImplWorkflowTest {
                 null,
                 null,
                 null,
-                null
+                null, null, null, null, UUID.randomUUID()
         );
 
         assertThrows(ConflictException.class, () -> service.requestInspection(buyer.getId(), req));
     }
 
     @Test
-    @DisplayName("WP-2: Pre-listing inspection FAILED -> Bài đăng chuyển REJECTED và thiết lập hạn khiếu nại 24h")
-    void testPreListingInspectionFailedRejectsPostAndSetsAppealWindow() {
+    @DisplayName("WP-2: Pre-listing inspection FAILED -> Bài đăng chuyển REJECTED và quyết toán phí")
+    void testPreListingInspectionFailedRejectsPostAndSettlesFees() {
         order.setInspectionScope(InspectionScope.PRE_LISTING);
+        order.setSellerPaidAt(Instant.now());
+        order.setBuyerPaidAt(Instant.now());
         order.setStatus("INSPECTING");
+        com.secondlife.secondlife.entity.Shipment inbound = new com.secondlife.secondlife.entity.Shipment();
+        inbound.setLeg("SELLER_TO_CENTER");
+        inbound.setStatus("DELIVERED");
+        when(shipments.findByInspectionOrderIdOrderByCreatedAtAsc(order.getId())).thenReturn(List.of(inbound));
 
         when(inspectionOrderRepository.findByIdForUpdate(order.getId())).thenReturn(Optional.of(order));
         when(postRepository.findByIdForUpdate(post.getId())).thenReturn(Optional.of(post));
@@ -224,19 +509,169 @@ class InspectionServiceImplWorkflowTest {
                 null,
                 70,
                 "POOR",
+                "unused-tem",
+                "unused-barcode",
                 null,
-                null,
-                null
+                List.of(proofPhoto())
         );
 
         service.submitResult(order.getId(), inspector.getId(), resultReq);
 
         assertEquals("FAILED", order.getStatus());
         assertEquals("REJECTED", post.getStatus());
-        assertNotNull(order.getAppealDeadline());
+        assertEquals(List.of(proofPhoto()), order.getEvidencePhotoUrls());
+        assertNull(order.getTamperSealId());
+        assertNull(order.getBarcode());
+        assertNull(order.getAppealDeadline());
         assertEquals(InspectionAppealStatus.NONE, order.getAppealStatus());
         assertFalse(order.isReputationPenaltyApplied());
+        verify(feeSettlementService).settle(order, InspectionSettlementOutcome.FAILED_INSPECTION, resultReq.note());
         verify(postRepository, times(1)).save(post);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"AT_HOME", "AT_CENTER"})
+    void buyerCanSaveDeliveryAddressOnlyWhileWaitingForPurchase(String inspectionType) {
+        order.setOrderType(InspectionOrderType.valueOf(inspectionType));
+        order.setStatus("PASSED");
+        order.setFinalPaymentDeadline(Instant.now().plus(1, ChronoUnit.HOURS));
+        var address = new ShippingAddress("Buyer", "0901234567", "Địa chỉ đã chọn", new BigDecimal("10.78"), new BigDecimal("106.7"));
+        when(inspectionOrderRepository.findByIdForUpdate(order.getId())).thenReturn(Optional.of(order));
+        when(inspectionOrderMapper.toResponse(eq(order), any(), eq(address), isNull(), isNull()))
+                .thenReturn(InspectionOrderResponse.builder().id(order.getId()).status("PASSED").build());
+
+        assertThrows(ForbiddenException.class, () -> service.updatePurchaseDeliveryAddress(seller.getId(), order.getId(), address));
+        var updated = service.updatePurchaseDeliveryAddress(buyer.getId(), order.getId(), address);
+
+        assertEquals(address, updated.buyerDeliveryAddress());
+        assertEquals(address, objectMapper.readValue(order.getBuyerDeliveryAddressJson(), ShippingAddress.class));
+        order.setFinalPaymentDeadline(Instant.now().minusSeconds(1));
+        assertThrows(ConflictException.class, () -> service.updatePurchaseDeliveryAddress(buyer.getId(), order.getId(), address));
+        order.setStatus("DELIVERING_TO_BUYER");
+        assertThrows(ConflictException.class, () -> service.updatePurchaseDeliveryAddress(buyer.getId(), order.getId(), address));
+    }
+
+    @Test
+    void homeCheckInRequiresFundedAppointmentAndAssignedTechnician() {
+        order.setOrderType(InspectionOrderType.AT_HOME);
+        order.setStatus("SCHEDULED");
+        order.setAppointmentScheduledAt(Instant.now().plusSeconds(60));
+        order.setAppointmentStatus(InspectionAppointmentStatus.CONFIRMED);
+        when(inspectionOrderRepository.findByIdForUpdate(order.getId())).thenReturn(Optional.of(order));
+
+        assertThrows(ForbiddenException.class, () -> service.getOrCreateHomeCheckInCode(buyer.getId(), order.getId()));
+        assertThrows(ConflictException.class, () -> service.getOrCreateHomeCheckInCode(seller.getId(), order.getId()));
+
+        order.setBuyerPaidAt(Instant.now());
+        var code = service.getOrCreateHomeCheckInCode(seller.getId(), order.getId()).code();
+        assertEquals(code, service.getOrCreateHomeCheckInCode(seller.getId(), order.getId()).code());
+        assertThrows(ForbiddenException.class, () -> service.startInspection(buyer.getId(), order.getId(),
+                new InspectionStartRequest(code.toString(), null, null)));
+        assertThrows(BadRequestException.class, () -> service.startInspection(inspector.getId(), order.getId(),
+                new InspectionStartRequest(UUID.randomUUID().toString(), null, null)));
+        assertThrows(ConflictException.class, () -> service.submitResult(order.getId(), inspector.getId(),
+                resultWithPhotos(null)));
+
+        when(inspectionOrderRepository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        service.startInspection(inspector.getId(), order.getId(), new InspectionStartRequest(code.toString(), null, null));
+        Instant checkedInAt = order.getHomeCheckedInAt();
+        service.startInspection(inspector.getId(), order.getId(), new InspectionStartRequest(code.toString(), null, null));
+
+        assertNotNull(checkedInAt);
+        assertEquals(checkedInAt, order.getHomeCheckedInAt());
+        assertEquals("INSPECTING", order.getStatus());
+        assertNull(order.getHomeCheckInCode());
+        assertTrue(order.getInspectorConfirmed());
+        assertTrue(order.getAssignmentLocked());
+        assertNotNull(order.getInspectorConfirmedAt());
+        verify(inspectionOrderRepository).save(order);
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {-31, 31})
+    void homeCheckInRejectsRequestsOutsideAppointmentWindow(int appointmentOffsetMinutes) {
+        order.setOrderType(InspectionOrderType.AT_HOME);
+        order.setStatus("SCHEDULED");
+        order.setBuyerPaidAt(Instant.now());
+        order.setAppointmentScheduledAt(Instant.now().plus(appointmentOffsetMinutes, ChronoUnit.MINUTES));
+        order.setAppointmentStatus(InspectionAppointmentStatus.CONFIRMED);
+        when(inspectionOrderRepository.findByIdForUpdate(order.getId())).thenReturn(Optional.of(order));
+
+        ConflictException error = assertThrows(ConflictException.class, () -> service.startInspection(
+                inspector.getId(), order.getId(), new InspectionStartRequest(order.getId().toString(), null, null)));
+        assertTrue(error.getMessage().contains(appointmentOffsetMinutes < 0 ? "hẹn lại" : "30 phút trước"));
+        assertNull(order.getHomeCheckedInAt());
+        assertEquals("SCHEDULED", order.getStatus());
+        verify(inspectionOrderRepository, never()).save(any());
+    }
+
+    @Test
+    void centerCanProposeNewAppointmentOnlyAfterMissedCheckIn() {
+        User center = new User();
+        center.setId(UUID.randomUUID());
+        center.addRole(new Role("INSPECTION_CENTER", "Center", null));
+        order.setInspectionCenter(center);
+        order.setOrderType(InspectionOrderType.AT_HOME);
+        order.setStatus("DISPATCHED");
+        order.setBuyerPaidAt(Instant.now());
+        order.setAppointmentStatus(InspectionAppointmentStatus.CONFIRMED);
+        order.setAppointmentScheduledAt(Instant.now().minus(15, ChronoUnit.MINUTES));
+        order.setInspectorConfirmed(true);
+        order.setInspectorConfirmedAt(Instant.now());
+        order.setAssignmentLocked(true);
+        order.setHomeCheckInCode(UUID.randomUUID());
+        when(inspectionOrderRepository.findByIdForUpdate(order.getId())).thenReturn(Optional.of(order));
+        when(userRepository.findById(center.getId())).thenReturn(Optional.of(center));
+
+        Instant newTime = ZonedDateTime.now(ZoneId.of("Asia/Ho_Chi_Minh")).plusDays(1)
+                .withHour(9).withMinute(0).withSecond(0).withNano(0).toInstant();
+        var request = new InspectionAppointmentCounterRequest(newTime, InspectionAppointmentShift.MORNING, "Quá hạn check-in");
+        assertThrows(ConflictException.class, () -> service.counterAppointment(center.getId(), order.getId(), request));
+
+        order.setAppointmentScheduledAt(Instant.now().minus(31, ChronoUnit.MINUTES));
+        order.setHomeCheckedInAt(Instant.now().minus(35, ChronoUnit.MINUTES));
+        assertThrows(ConflictException.class, () -> service.counterAppointment(center.getId(), order.getId(), request));
+        order.setHomeCheckedInAt(null);
+        assertThrows(ConflictException.class, () -> service.getOrCreateHomeCheckInCode(seller.getId(), order.getId()));
+        assertThrows(ConflictException.class, () -> service.confirmTask(inspector.getId(), order.getId()));
+        service.counterAppointment(center.getId(), order.getId(), request);
+
+        assertEquals(InspectionAppointmentStatus.COUNTERED_BY_CENTER, order.getAppointmentStatus());
+        assertEquals("CONFIRMED_PENDING_DISPATCH", order.getStatus());
+        assertEquals(newTime, order.getCounterScheduledAt());
+        assertNull(order.getInspector());
+        assertNull(order.getHomeCheckInCode());
+        assertNull(order.getInspectorConfirmedAt());
+        assertFalse(order.getAssignmentLocked());
+        assertFalse(order.getInspectorConfirmed());
+
+        service.acceptAppointmentCounter(seller.getId(), order.getId());
+        assertEquals(InspectionAppointmentStatus.CONFIRMED, order.getAppointmentStatus());
+        assertEquals("SCHEDULED", order.getStatus());
+        assertEquals(newTime, order.getAppointmentScheduledAt());
+    }
+
+    @Test
+    void centerResultRequiresUploadedPhotosAndDoesNotGenerateSeal() {
+        order.setStatus("INSPECTING");
+        when(inspectionOrderRepository.findByIdForUpdate(order.getId())).thenReturn(Optional.of(order));
+
+        assertThrows(BadRequestException.class, () -> service.submitResult(order.getId(), inspector.getId(),
+                resultWithPhotos(null)));
+        assertThrows(BadRequestException.class, () -> service.submitResult(order.getId(), inspector.getId(),
+                resultWithPhotos(List.of("https://example.com/photo.jpg"))));
+        assertThrows(ConflictException.class, () -> service.generateSealForOrder(inspector.getId(), order.getId()));
+        verifyNoInteractions(tamperSealService);
+    }
+
+    private InspectionResultRequest resultWithPhotos(List<String> photos) {
+        return new InspectionResultRequest("FAILED", "Kiểm tra thực tế", null, null, null, null,
+                null, null, null, null, null, photos);
+    }
+
+    private String proofPhoto() {
+        return "https://res.cloudinary.com/test-cloud/image/upload/v123/secondlife/inspections/proofs/"
+                + "781527ed-cfd8-4573-bb08-ad981683c50e.jpg";
     }
 
     @Test
@@ -261,7 +696,21 @@ class InspectionServiceImplWorkflowTest {
     }
 
     @Test
-    @DisplayName("WP-3: Người mua phản hồi ACCEPT -> Chuyển WAITING_FEE_PAYMENT với hạn thanh toán 6 giờ")
+    @DisplayName("Người bán đồng ý kiểm định -> Hạn đóng phí 12 giờ")
+    void sellerAcceptSetsTwelveHourFeeDeadline() {
+        when(inspectionOrderRepository.findByIdForUpdate(order.getId())).thenReturn(Optional.of(order));
+        when(inspectionOrderRepository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        var request = new InspectionSellerRespondRequest("ACCEPT", null, null, true, null);
+
+        Instant startedAt = Instant.now();
+        service.respondInspection(seller.getId(), order.getId(), request);
+
+        assertEquals(InspectionOrderStatus.WAITING_FEE_PAYMENT.name(), order.getStatus());
+        assertFeePaymentDeadline(startedAt);
+    }
+
+    @Test
+    @DisplayName("WP-3: Người mua phản hồi ACCEPT -> Chuyển WAITING_FEE_PAYMENT với hạn đóng phí 12 giờ")
     void testBuyerAcceptCounterTransitionsToWaitingFeePayment() {
         order.setStatus(InspectionOrderStatus.WAITING_BUYER_APPROVAL.name());
         order.setApprovalDeadline(Instant.now().plus(12, ChronoUnit.HOURS));
@@ -269,13 +718,86 @@ class InspectionServiceImplWorkflowTest {
         when(inspectionOrderRepository.findByIdForUpdate(order.getId())).thenReturn(Optional.of(order));
         when(inspectionOrderRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
 
-        InspectionBuyerRespondRequest acceptReq = new InspectionBuyerRespondRequest("ACCEPT", true, null);
+        InspectionBuyerRespondRequest acceptReq = new InspectionBuyerRespondRequest("ACCEPT", null, true, null);
 
+        Instant startedAt = Instant.now();
         service.respondInspectionByBuyer(buyer.getId(), order.getId(), acceptReq);
 
         assertEquals(InspectionOrderStatus.WAITING_FEE_PAYMENT.name(), order.getStatus());
-        assertNotNull(order.getPaymentDeadline());
+        assertFeePaymentDeadline(startedAt);
         assertNull(order.getApprovalDeadline());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"BUYER_PAYS,260000,0", "SELLER_PAYS,0,260000", "SPLIT_50_50,130000,130000"})
+    void counterProposalSplitsAllFeesAndDisablesCashSimulation(InspectionFeePayer payer,
+            BigDecimal buyerDue, BigDecimal sellerDue) {
+        order.setCashShippingSimulation(true);
+        when(inspectionOrderRepository.findByIdForUpdate(order.getId())).thenReturn(Optional.of(order));
+        when(inspectionOrderRepository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
+
+        service.respondInspection(seller.getId(), order.getId(),
+                new InspectionSellerRespondRequest("COUNTER", null, payer, false, null));
+
+        assertFalse(order.isCashShippingSimulation());
+        assertTrue(order.isCorporateShipping());
+        assertEquals(0, buyerDue.compareTo(order.getBuyerFeeShare()));
+        assertEquals(0, sellerDue.compareTo(order.getSellerFeeShare()));
+    }
+
+    @Test
+    void invalidCounterOffersLeaveTheLatestProposalOpenForAcceptance() {
+        order.setBuyerFeePercent(30);
+        order.setFeePayer(InspectionFeePayer.CUSTOM);
+        when(inspectionOrderRepository.findByIdForUpdate(order.getId())).thenReturn(Optional.of(order));
+        when(inspectionOrderRepository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
+
+        var invalidStep = new InspectionSellerRespondRequest("COUNTER", null, null, false, null,
+                new BigDecimal("62.5"));
+        assertThrows(BadRequestException.class, () -> service.respondInspection(seller.getId(), order.getId(), invalidStep));
+
+        service.respondInspection(seller.getId(), order.getId(),
+                new InspectionSellerRespondRequest("COUNTER", null, null, false, null, BigDecimal.valueOf(20)));
+        Instant buyerDeadline = order.getApprovalDeadline();
+        for (int ratio : List.of(20, 30, 75)) {
+            var invalid = new InspectionBuyerRespondRequest("COUNTER", null, null, null, BigDecimal.valueOf(ratio));
+            var error = assertThrows(BadRequestException.class,
+                    () -> service.respondInspectionByBuyer(buyer.getId(), order.getId(), invalid));
+            assertTrue(error.getMessage().contains("nằm giữa"));
+        }
+        verify(inspectionOrderRepository, times(1)).save(order);
+        assertEquals(InspectionOrderStatus.WAITING_BUYER_APPROVAL.name(), order.getStatus());
+        assertEquals(buyerDeadline, order.getApprovalDeadline());
+        assertEquals(20, order.getBuyerFeePercent());
+        assertEquals(30, order.getPreviousBuyerFeePercent());
+
+        service.respondInspectionByBuyer(buyer.getId(), order.getId(),
+                new InspectionBuyerRespondRequest("COUNTER", null, null, null, BigDecimal.valueOf(25)));
+        Instant sellerDeadline = order.getApprovalDeadline();
+
+        var exhausted = new InspectionSellerRespondRequest("COUNTER", null, null, false, null, BigDecimal.valueOf(30));
+        var error = assertThrows(BadRequestException.class,
+                () -> service.respondInspection(seller.getId(), order.getId(), exhausted));
+        assertTrue(error.getMessage().contains("Không còn tỷ lệ trung gian"));
+        verify(inspectionOrderRepository, times(2)).save(order);
+        assertEquals(InspectionOrderStatus.WAITING_SELLER_APPROVAL.name(), order.getStatus());
+        assertEquals(sellerDeadline, order.getApprovalDeadline());
+        assertEquals(25, order.getBuyerFeePercent());
+        assertEquals(20, order.getPreviousBuyerFeePercent());
+        assertEquals(0, BigDecimal.valueOf(65000).compareTo(order.getBuyerFeeShare()));
+        assertEquals(0, BigDecimal.valueOf(195000).compareTo(order.getSellerFeeShare()));
+
+        service.respondInspection(seller.getId(), order.getId(),
+                new InspectionSellerRespondRequest("ACCEPT", null, null, true, null));
+        assertEquals(InspectionOrderStatus.WAITING_FEE_PAYMENT.name(), order.getStatus());
+        assertEquals(25, order.getBuyerFeePercent());
+    }
+
+    private void assertFeePaymentDeadline(Instant startedAt) {
+        Instant deadline = order.getPaymentDeadline();
+        assertNotNull(deadline);
+        assertFalse(deadline.isBefore(startedAt.plus(12, ChronoUnit.HOURS)));
+        assertFalse(deadline.isAfter(Instant.now().plus(12, ChronoUnit.HOURS)));
     }
 
     @Test
@@ -295,9 +817,10 @@ class InspectionServiceImplWorkflowTest {
         verify(postRepository, times(1)).save(post);
     }
 
-    @Test
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
     @DisplayName("WP-4: Yêu cầu kiểm định có kèm negotiationId -> Khóa giá finalItemPrice theo thương lượng")
-    void testRequestInspectionWithNegotiationLocksAgreedPrice() {
+    void testRequestInspectionWithNegotiationLocksAgreedPrice(boolean cashShipping) {
         UUID negotiationId = UUID.randomUUID();
         Negotiation negotiation = new Negotiation();
         negotiation.setId(negotiationId);
@@ -317,6 +840,7 @@ class InspectionServiceImplWorkflowTest {
                 .shippingToCenterFee(new BigDecimal("30000"))
                 .returnShippingReserveFee(new BigDecimal("30000"))
                 .atCenterTotalFee(new BigDecimal("260000"))
+                .cashShippingSimulationEnabled(cashShipping)
                 .build();
         when(inspectionPricingService.calculateQuote(any())).thenReturn(mockQuote);
         when(inspectionOrderRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
@@ -324,20 +848,23 @@ class InspectionServiceImplWorkflowTest {
         InspectionBuyRequest req = new InspectionBuyRequest(
                 post.getId(),
                 InspectionOrderType.AT_CENTER,
-                InspectionFeePayer.BUYER_PAYS,
+                InspectionFeePayer.SPLIT_50_50,
                 true,
                 null,
                 null,
                 null,
                 null,
-                negotiationId
+                negotiationId, null, null, null, UUID.randomUUID()
         );
 
         service.requestInspection(buyer.getId(), req);
 
         verify(inspectionOrderRepository).save(argThat(saved ->
                 saved.getFinalItemPrice().compareTo(new BigDecimal("9000000")) == 0 &&
-                saved.getBuyerCommitmentDeposit().compareTo(new BigDecimal("450000.00")) == 0
+                saved.getBuyerCommitmentDeposit().compareTo(new BigDecimal("450000.00")) == 0 &&
+                !saved.isCashShippingSimulation() && saved.isCorporateShipping() &&
+                saved.getBuyerFeeShare().compareTo(new BigDecimal("130000")) == 0 &&
+                saved.getSellerFeeShare().compareTo(BigDecimal.valueOf(130000)) == 0
         ));
     }
 
@@ -345,6 +872,8 @@ class InspectionServiceImplWorkflowTest {
     @DisplayName("WP-7: Người mua từ chối mua tiếp -> settle với PASSED_BUYER_DEFAULTED và hủy đơn")
     void testRejectFinalPurchaseSettlesDefaultAndCancels() {
         order.setStatus(InspectionOrderStatus.PASSED.name());
+        when(inspectionOrderRepository.findPostId(order.getId())).thenReturn(Optional.of(post.getId()));
+        when(postRepository.findByIdForUpdate(post.getId())).thenReturn(Optional.of(post));
 
         when(inspectionOrderRepository.findByIdForUpdate(order.getId())).thenReturn(Optional.of(order));
         when(inspectionOrderRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
@@ -355,6 +884,93 @@ class InspectionServiceImplWorkflowTest {
 
         assertEquals(InspectionOrderStatus.CANCELLED.name(), order.getStatus());
         verify(feeSettlementService, times(1)).settle(eq(order), eq(InspectionSettlementOutcome.PASSED_BUYER_DEFAULTED), contains("Tôi đổi ý"));
+    }
+
+    @Test
+    void expiredFinalPaymentSettlesOnlyOnce() {
+        order.setStatus(InspectionOrderStatus.PASSED.name());
+        order.setFinalPaymentDeadline(Instant.now().minusSeconds(30));
+        post.setStatus("RESERVED");
+        when(inspectionOrderRepository.findPostId(order.getId())).thenReturn(Optional.of(post.getId()));
+        when(postRepository.findByIdForUpdate(post.getId())).thenReturn(Optional.of(post));
+        when(inspectionOrderRepository.findByIdForUpdate(order.getId())).thenReturn(Optional.of(order));
+
+        service.processExpiredFinalPayment(order.getId());
+        service.processExpiredFinalPayment(order.getId());
+
+        assertEquals(InspectionOrderStatus.CANCELLED.name(), order.getStatus());
+        assertEquals("ACTIVE", post.getStatus());
+        verify(feeSettlementService).settle(eq(order), eq(InspectionSettlementOutcome.PASSED_BUYER_DEFAULTED), any());
+        verify(inspectionOrderRepository).save(order);
+    }
+
+    @Test
+    @DisplayName("AT_CENTER buyer request keeps post in RETURNING while Hub has not delivered item back to seller")
+    void hubInspectionEndKeepsPostReturningUntilCenterToSellerDelivered() {
+        order.setOrderType(InspectionOrderType.AT_CENTER);
+        order.setInspectionScope(InspectionScope.BUYER_REQUEST);
+        order.setOrder(null);
+        order.setStatus(InspectionOrderStatus.PASSED.name());
+        post.setStatus("RESERVED");
+
+        Shipment inbound = new Shipment();
+        inbound.setLeg("SELLER_TO_CENTER");
+        inbound.setStatus("DELIVERED");
+        Shipment outbound = new Shipment();
+        outbound.setLeg("CENTER_TO_SELLER");
+        outbound.setStatus("READY_TO_PICK");
+
+        when(shipments.findByInspectionOrderIdOrderByCreatedAtAsc(order.getId())).thenReturn(List.of(inbound, outbound));
+        when(inspectionOrderRepository.findPostId(order.getId())).thenReturn(Optional.of(post.getId()));
+        when(postRepository.findByIdForUpdate(post.getId())).thenReturn(Optional.of(post));
+        when(inspectionOrderRepository.findByIdForUpdate(order.getId())).thenReturn(Optional.of(order));
+        when(inspectionOrderRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+
+        service.rejectFinalPurchase(buyer.getId(), order.getId(), new InspectionRejectPurchaseRequest("Không mua nữa"));
+
+        assertEquals(InspectionOrderStatus.CANCELLED.name(), order.getStatus());
+        assertEquals("RETURNING", post.getStatus());
+        verify(postRepository).save(post);
+    }
+
+    @Test
+    @DisplayName("Expired final payment at Hub keeps post in RETURNING until Hub returns item")
+    void expiredFinalPaymentAtHubKeepsPostReturningUntilDelivered() {
+        order.setOrderType(InspectionOrderType.AT_CENTER);
+        order.setInspectionScope(InspectionScope.BUYER_REQUEST);
+        order.setOrder(null);
+        order.setStatus(InspectionOrderStatus.PASSED.name());
+        order.setFinalPaymentDeadline(Instant.now().minusSeconds(30));
+        post.setStatus("RESERVED");
+
+        Shipment inbound = new Shipment();
+        inbound.setLeg("SELLER_TO_CENTER");
+        inbound.setStatus("DELIVERED");
+
+        when(shipments.findByInspectionOrderIdOrderByCreatedAtAsc(order.getId())).thenReturn(List.of(inbound));
+        when(inspectionOrderRepository.findPostId(order.getId())).thenReturn(Optional.of(post.getId()));
+        when(postRepository.findByIdForUpdate(post.getId())).thenReturn(Optional.of(post));
+        when(inspectionOrderRepository.findByIdForUpdate(order.getId())).thenReturn(Optional.of(order));
+
+        service.processExpiredFinalPayment(order.getId());
+
+        assertEquals("RETURNING", post.getStatus());
+        verify(postRepository).save(post);
+    }
+
+    @Test
+    void expiredFinalPaymentSkipsAnOrderAlreadyPaid() {
+        order.setStatus(InspectionOrderStatus.PASSED.name());
+        order.setFinalPaymentDeadline(Instant.now().minusSeconds(30));
+        order.setFinalPaymentPaidAt(Instant.now());
+        when(inspectionOrderRepository.findPostId(order.getId())).thenReturn(Optional.of(post.getId()));
+        when(postRepository.findByIdForUpdate(post.getId())).thenReturn(Optional.of(post));
+        when(inspectionOrderRepository.findByIdForUpdate(order.getId())).thenReturn(Optional.of(order));
+
+        service.processExpiredFinalPayment(order.getId());
+
+        verifyNoInteractions(feeSettlementService);
+        verify(inspectionOrderRepository, never()).save(any());
     }
 
     @Test
@@ -427,5 +1043,31 @@ class InspectionServiceImplWorkflowTest {
                 any(),
                 anyBoolean()
         );
+    }
+
+    @Test
+    @DisplayName("Final Purchase: từ chối paymentMethod=BANK_TRANSFER để tránh trừ ví và tạo đơn thiếu DepositRequest")
+    void testConfirmFinalPurchaseRejectsNonWalletPaymentMethod() {
+        order.setStatus("PASSED");
+        order.setFinalPaymentDeadline(Instant.now().plus(3, ChronoUnit.HOURS));
+        order.setFinalPaymentPaidAt(null);
+        order.setOrder(null);
+        order.setFinalItemPrice(new BigDecimal("2000000"));
+        UUID quoteId = UUID.randomUUID();
+
+        when(inspectionOrderRepository.findPostId(order.getId())).thenReturn(Optional.of(post.getId()));
+        when(postRepository.findByIdForUpdate(post.getId())).thenReturn(Optional.of(post));
+        when(inspectionOrderRepository.findByIdForUpdate(order.getId())).thenReturn(Optional.of(order));
+
+        var request = new com.secondlife.secondlife.dto.request.ConfirmInspectionPurchaseRequest(
+                UUID.randomUUID(),
+                quoteId,
+                com.secondlife.secondlife.enums.OrderPaymentMethod.BANK_TRANSFER,
+                null
+        );
+
+        assertThrows(BadRequestException.class, () -> service.confirmFinalPurchase(buyer.getId(), order.getId(), request));
+        verify(orderRepository, never()).saveAndFlush(any());
+        verify(paidOrderService, never()).complete(any(), anyBoolean());
     }
 }

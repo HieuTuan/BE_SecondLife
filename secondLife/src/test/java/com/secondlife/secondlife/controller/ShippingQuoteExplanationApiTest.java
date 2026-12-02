@@ -14,10 +14,14 @@ import com.secondlife.secondlife.integration.shipping.LalamoveShippingProvider;
 import com.secondlife.secondlife.mapper.ShippingVehicleSelectionMapper;
 import com.secondlife.secondlife.repository.InspectionOrderRepository;
 import com.secondlife.secondlife.repository.NegotiationRepository;
+import com.secondlife.secondlife.repository.OrderRepository;
 import com.secondlife.secondlife.repository.PostRepository;
 import com.secondlife.secondlife.repository.ShipmentRepository;
 import com.secondlife.secondlife.repository.ShippingPickupAddressRepository;
+import com.secondlife.secondlife.repository.SellerOnboardingRepository;
 import com.secondlife.secondlife.repository.ShippingQuoteRepository;
+import com.secondlife.secondlife.repository.UserReportRepository;
+import com.secondlife.secondlife.repository.UserRepository;
 import com.secondlife.secondlife.security.CurrentUserProvider;
 import com.secondlife.secondlife.service.ReverseGeocodingService;
 import com.secondlife.secondlife.service.ShippingCatalogService;
@@ -126,7 +130,9 @@ class ShippingQuoteExplanationApiTest {
         var selectionMapper = new ShippingVehicleSelectionMapper(
                 Mappers.getMapper(ShippingVehicleSelectionMapper.Delegate.class));
         var service = new ShippingQuoteServiceImpl(posts, mock(NegotiationRepository.class), addresses, quotes,
-                inspections, shipments, provider, json, geocoding, selectionMapper);
+                inspections, shipments, provider, json, geocoding, selectionMapper,
+                mock(UserRepository.class), mock(SellerOnboardingRepository.class),
+                mock(OrderRepository.class), mock(UserReportRepository.class));
         var current = mock(CurrentUserProvider.class);
         when(current.resolveUserId(any())).thenReturn(buyerId);
         mvc = MockMvcBuilders.standaloneSetup(new ShippingController(mock(ShippingCatalogService.class),
@@ -139,7 +145,7 @@ class ShippingQuoteExplanationApiTest {
     void firstSuitableVehicleKeepsExistingQuoteFieldsAndHasNoFallbackWarning() throws Exception {
         catalogue();
         quotation("MOTORCYCLE", "29000", "8300", "m");
-        request().andExpect(status().isOk())
+        request().andDo(org.springframework.test.web.servlet.result.MockMvcResultHandlers.print()).andExpect(status().isOk())
                 .andExpect(jsonPath("$.success").value(true))
                 .andExpect(jsonPath("$.data.quoteId").isString())
                 .andExpect(jsonPath("$.data.leg").value("SELLER_TO_BUYER"))
@@ -164,7 +170,7 @@ class ShippingQuoteExplanationApiTest {
         reject("ERR_OUT_OF_SERVICE_AREA");
         quotation("LD_PICKUP_TRUCK", "6164800", "1498600", "m");
         for (int repeat = 0; repeat < 2; repeat++) {
-            request().andExpect(status().isOk())
+            request().andDo(org.springframework.test.web.servlet.result.MockMvcResultHandlers.print()).andExpect(status().isOk())
                     .andExpect(jsonPath("$.data.serviceType").value("LD_PICKUP_TRUCK"))
                     .andExpect(jsonPath("$.data.shippingFee").value(6164800))
                     .andExpect(jsonPath("$.data.totalPayable").value(7564800))
@@ -242,7 +248,7 @@ class ShippingQuoteExplanationApiTest {
         catalogue();
         reject("ERR_INVALID_SERVICE_TYPE");
         quotation("LD_PICKUP_TRUCK", "60000", null, null);
-        request().andExpect(status().isOk())
+        request().andDo(org.springframework.test.web.servlet.result.MockMvcResultHandlers.print()).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.vehicleSelection.fallbackUsed").value(true))
                 .andExpect(jsonPath("$.data.vehicleSelection.reasonCode").value("PREFERRED_VEHICLE_UNAVAILABLE"))
                 .andExpect(jsonPath("$.data.vehicleSelection.message").value(containsString("không khả dụng")))
@@ -269,7 +275,7 @@ class ShippingQuoteExplanationApiTest {
         listing.setShippingWeight(40000);
         catalogue();
         quotation("LD_PICKUP_TRUCK", "60000", "10000", "m");
-        request().andExpect(status().isOk())
+        request().andDo(org.springframework.test.web.servlet.result.MockMvcResultHandlers.print()).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.vehicleSelection.preferredServiceType").value("LD_PICKUP_TRUCK"))
                 .andExpect(jsonPath("$.data.vehicleSelection.fallbackUsed").value(false))
                 .andExpect(jsonPath("$.data.vehicleSelection.message").doesNotExist());
@@ -285,18 +291,18 @@ class ShippingQuoteExplanationApiTest {
         centerShipment.setLeg("SELLER_TO_CENTER");
         centerShipment.setStatus("DELIVERED");
         centerShipment.setPayload(json.writeValueAsString(Map.of("to_name", "Center", "to_phone", "0912345678",
-                "to_address", "Da Nang center", "to_latitude", "16.0678", "to_longitude", "108.2208")));
+                "to_address", "Ho Chi Minh City center", "to_latitude", "10.7769", "to_longitude", "106.7009")));
         when(inspections.findFirstByPostIdAndStatusOrderByCreatedAtDesc(listing.getId(), "PASSED"))
                 .thenReturn(Optional.of(inspection));
         when(shipments.findByInspectionOrderIdOrderByCreatedAtAsc(inspection.getId())).thenReturn(List.of(centerShipment));
         catalogue();
         reject("ERR_OUT_OF_SERVICE_AREA");
-        quotation("LD_PICKUP_TRUCK", "1000000", "950", "km");
-        request().andExpect(status().isOk())
+        quotation("LD_PICKUP_TRUCK", "1000000", "12", "km");
+        request().andDo(org.springframework.test.web.servlet.result.MockMvcResultHandlers.print()).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.leg").value("CENTER_TO_BUYER"))
-                .andExpect(jsonPath("$.data.vehicleSelection.pickupCity").value("Thành phố Đà Nẵng"))
+                .andExpect(jsonPath("$.data.vehicleSelection.pickupCity").value("Thành phố Hồ Chí Minh"))
                 .andExpect(jsonPath("$.data.vehicleSelection.deliveryCity").value("Thành phố Hồ Chí Minh"))
-                .andExpect(jsonPath("$.data.vehicleSelection.distanceKm").value(950))
+                .andExpect(jsonPath("$.data.vehicleSelection.distanceKm").value(12))
                 .andExpect(jsonPath("$.data.vehicleSelection.message").value(not(containsString("Hà Nội"))));
         carrier.verify();
     }
@@ -306,7 +312,7 @@ class ShippingQuoteExplanationApiTest {
     void invalidOrUnknownCarrierDistanceIsNotInvented(String distance, String unit) throws Exception {
         catalogue();
         quotation("MOTORCYCLE", "29000", distance, unit);
-        request().andExpect(status().isOk())
+        request().andDo(org.springframework.test.web.servlet.result.MockMvcResultHandlers.print()).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.vehicleSelection.distanceKm").doesNotExist());
         carrier.verify();
     }
@@ -321,7 +327,7 @@ class ShippingQuoteExplanationApiTest {
         carrier.expect(requestTo(BASE + "/v3/cities")).andExpect(method(HttpMethod.GET))
                 .andRespond(withSuccess(json.writeValueAsString(Map.of("data", List.of(
                         Map.of("locode", "VN HAN", "services", services),
-                        Map.of("locode", "VN DAD", "services", services)))), MediaType.APPLICATION_JSON));
+                        Map.of("locode", "VN SGN", "services", services)))), MediaType.APPLICATION_JSON));
     }
 
     private Map<String, Object> vehicle(String key, String maxKg) {

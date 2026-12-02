@@ -90,23 +90,19 @@ public class UserServiceImpl implements UserService {
         if (request.gender() != null) {
             profile.setGender(request.gender());
         }
-        if (request.province() != null) {
-            profile.setProvince(request.province().trim());
-        }
-        if (request.district() != null) {
-            profile.setDistrict(request.district().trim());
-        }
-        if (request.ward() != null) {
-            profile.setWard(request.ward().trim());
-        }
-        if (request.streetAddress() != null) {
-            profile.setStreetAddress(request.streetAddress().trim());
-        }
-        if (request.latitude() != null) {
-            profile.setLatitude(request.latitude());
-        }
-        if (request.longitude() != null) {
-            profile.setLongitude(request.longitude());
+
+        // ĐỊA CHỈ HỒ SƠ CÁ NHÂN KHÔNG ĐƯỢC CHỈNH SỬA:
+        // Giữ nguyên các trường profile.province, district, ward, streetAddress, latitude, longitude
+        // (chỉ khởi tạo nếu profile mới toanh chưa từng có địa chỉ và request có dữ liệu, còn khi đã có thì không chỉnh sửa)
+        boolean profileHasAddress = (profile.getStreetAddress() != null && !profile.getStreetAddress().isBlank())
+                || (profile.getProvince() != null && !profile.getProvince().isBlank());
+        if (!profileHasAddress) {
+            if (request.province() != null) profile.setProvince(request.province().trim());
+            if (request.district() != null) profile.setDistrict(request.district().trim());
+            if (request.ward() != null) profile.setWard(request.ward().trim());
+            if (request.streetAddress() != null) profile.setStreetAddress(request.streetAddress().trim());
+            if (request.latitude() != null) profile.setLatitude(request.latitude());
+            if (request.longitude() != null) profile.setLongitude(request.longitude());
         }
 
         User savedUser = userRepository.save(user);

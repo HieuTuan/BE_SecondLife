@@ -26,10 +26,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @EnabledIfEnvironmentVariable(named = "RUNTIME_DB_TEST_URL", matches = ".+")
 class RuntimeDatabasePrivilegesIntegrationTest {
     private final String suffix = UUID.randomUUID().toString().replace("-", "");
-    private final String schema = "runtime_test_" + suffix;
+    private final String schema = "public";
+    private final String database = "secondlife_ghn_test_runtime_" + suffix;
     private final String runtimeRole = "runtime_test_" + suffix;
     private Connection admin;
     private String owner;
+    private boolean databaseCreated;
 
     @BeforeEach
     void migrateAsOwner() throws Exception {
@@ -37,22 +39,28 @@ class RuntimeDatabasePrivilegesIntegrationTest {
         assertTrue("localhost".equals(address.getHost()) || "127.0.0.1".equals(address.getHost())
                 || "[::1]".equals(address.getHost()), "Privilege tests require a disposable LOCAL database");
         assertEquals(null, address.getQuery(), "Connection options are not accepted by the local safety check");
-        admin = DriverManager.getConnection(url(), username(), password());
+        // Some versioned migrations explicitly use the public schema.
+        try (Connection server = DriverManager.getConnection(url(), username(), password());
+             Statement statement = server.createStatement()) {
+            statement.execute("CREATE DATABASE " + identifier(database));
+            databaseCreated = true;
+        }
+        admin = DriverManager.getConnection(databaseUrl(), username(), password());
         owner = scalar("SELECT current_user");
-        Flyway.configure().dataSource(url(), username(), password()).schemas(schema).defaultSchema(schema)
+        Flyway.configure().dataSource(databaseUrl(), username(), password()).schemas(schema).defaultSchema(schema)
                 .locations("classpath:db/migration").load().migrate();
     }
 
     @AfterEach
     void removeOnlyTestObjects() throws SQLException {
         if (admin != null) {
-            try (Connection connection = admin) {
-                execute("RESET ROLE");
-                execute("DROP SCHEMA IF EXISTS " + identifier(schema) + " CASCADE");
-                if ("1".equals(scalar("SELECT count(*) FROM pg_roles WHERE rolname = '" + runtimeRole + "'"))) {
-                    execute("DROP OWNED BY " + identifier(runtimeRole));
-                    execute("DROP ROLE " + identifier(runtimeRole));
-                }
+            admin.close();
+        }
+        if (databaseCreated) {
+            try (Connection server = DriverManager.getConnection(url(), username(), password());
+                 Statement statement = server.createStatement()) {
+                statement.execute("DROP DATABASE " + identifier(database));
+                statement.execute("DROP ROLE IF EXISTS " + identifier(runtimeRole));
             }
         }
     }
@@ -88,6 +96,10 @@ class RuntimeDatabasePrivilegesIntegrationTest {
         assertEquals("2", scalar("SELECT quantity FROM credit_balances WHERE user_id = '" + userId + "'"));
         assertEquals("1", scalar("SELECT count(*) FROM credit_ledger WHERE user_id = '" + userId + "'"));
         assertTrue(Long.parseLong(scalar("SELECT nextval('seller_reputation_event_sequence')")) > 0);
+        assertEquals("true", scalar("SELECT has_table_privilege('user_bank_accounts', 'INSERT')::text"));
+        assertEquals("true", scalar("SELECT has_table_privilege('user_bank_account_history', 'INSERT')::text"));
+        assertEquals("true", scalar("SELECT has_table_privilege('withdrawal_mobile_upload_sessions', 'UPDATE')::text"));
+        assertEquals("true", scalar("SELECT has_table_privilege('withdrawal_mobile_upload_sessions', 'DELETE')::text"));
 
         execute("INSERT INTO categories(id,name) VALUES (gen_random_uuid(),'Temporary runtime category')");
         execute("DELETE FROM categories WHERE name = 'Temporary runtime category'");
@@ -151,7 +163,7 @@ class RuntimeDatabasePrivilegesIntegrationTest {
     }
 
     private int provision() throws Exception {
-        URI address = URI.create(url().substring("jdbc:".length()));
+        URI address = URI.create(databaseUrl().substring("jdbc:".length()));
         ProcessBuilder command = new ProcessBuilder(System.getenv().getOrDefault("RUNTIME_DB_TEST_PSQL", "psql"),
                 "-X", "--host=" + address.getHost(), "--port=" + address.getPort(),
                 "--dbname=" + address.getPath().substring(1), "--username=" + username(),
@@ -196,6 +208,10 @@ class RuntimeDatabasePrivilegesIntegrationTest {
 
     private static String identifier(String value) {
         return "\"" + value.replace("\"", "\"\"") + "\"";
+    }
+
+    private String databaseUrl() {
+        return url().substring(0, url().lastIndexOf('/') + 1) + database;
     }
 
     private static String url() {

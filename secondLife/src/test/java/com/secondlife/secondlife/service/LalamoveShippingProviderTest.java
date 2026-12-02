@@ -135,6 +135,7 @@ class LalamoveShippingProviderTest {
         expect(module, HttpMethod.GET, "/v3/orders/" + ORDER).andRespond(withSuccess(envelope(nativeOrder), MediaType.APPLICATION_JSON));
         JsonNode detail = module.provider().detail(ORDER);
         assertEquals("https://images.lalamove.com/pod.jpg", detail.path("pod_url").asText());
+        assertEquals("DELIVERED", detail.path("pod_status").asText());
         assertEquals("2026-10-12T09:00:00Z", detail.path("delivered_at").asText());
         assertEquals("driver-1", detail.path("driver_id").asText());
         module.server().verify();
@@ -163,6 +164,18 @@ class LalamoveShippingProviderTest {
         Module module = module(properties());
         expect(module, HttpMethod.DELETE, "/v3/orders/" + ORDER).andRespond(withSuccess("{\"data\":{}}", MediaType.APPLICATION_JSON));
         assertThrows(ShippingProviderException.class, () -> module.provider().cancel(ORDER));
+        module.server().verify();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"from", "to"})
+    void daNangStopsAreRejectedBeforeCarrierRequests(String stop) {
+        Module module = module(properties());
+        Map<String, Object> route = payload();
+        route.put(stop + "_latitude", new BigDecimal("16.0544"));
+        route.put(stop + "_longitude", new BigDecimal("108.2022"));
+
+        assertThrows(BadRequestException.class, () -> module.provider().preview(route));
         module.server().verify();
     }
 

@@ -42,7 +42,7 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(ImageValidationException.class)
     public ResponseEntity<ErrorResponse> handleImageValidation(ImageValidationException ex, HttpServletRequest request) {
         String message = ex.getStatus() == HttpStatus.SERVICE_UNAVAILABLE
-                ? "Tạm thời không thể xử lý ảnh" : "Ảnh tải lên chưa hợp lệ";
+                ? ex.getMessage() : "Ảnh tải lên chưa hợp lệ";
         return ResponseEntity.status(ex.getStatus()).body(ErrorResponse.of(message, request.getRequestURI(), ex.getErrors()));
     }
 
@@ -194,6 +194,13 @@ public class GlobalExceptionHandler {
                 .body(ErrorResponse.of(ex.getMessage(), request.getRequestURI()));
     }
 
+    @ExceptionHandler(TooManyRequestsException.class)
+    public ResponseEntity<ErrorResponse> handleTooManyRequests(TooManyRequestsException ex, HttpServletRequest request) {
+        log.warn("Rate or cooldown limit reached at {}: {}", request.getRequestURI(), ex.getMessage());
+        return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+                .body(ErrorResponse.of(ex.getMessage(), request.getRequestURI()));
+    }
+
     @ExceptionHandler(MissingServletRequestParameterException.class)
     public ResponseEntity<ErrorResponse> handleMissingParameter(
             MissingServletRequestParameterException ex, HttpServletRequest request) {
@@ -278,5 +285,10 @@ public class GlobalExceptionHandler {
         log.error("Unhandled {} processing request at {}", ex.getClass().getSimpleName(), request.getRequestURI());
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
                 .body(ErrorResponse.of("An unexpected internal error occurred. Please try again later.", request.getRequestURI()));
+    }
+
+    @ExceptionHandler(InsufficientProductInformationException.class)
+    public ResponseEntity<ErrorResponse> handleMissingProductInformation(InsufficientProductInformationException ex, HttpServletRequest request) {
+        return ResponseEntity.status(HttpStatus.UNPROCESSABLE_ENTITY).body(ErrorResponse.of(ex.getMessage(), request.getRequestURI()));
     }
 }

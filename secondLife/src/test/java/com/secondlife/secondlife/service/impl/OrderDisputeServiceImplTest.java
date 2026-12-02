@@ -153,6 +153,30 @@ class OrderDisputeServiceImplTest {
         assertTrue(order.isShippingHold());
     }
 
+    @Test void dismissalReleasesDisputeHoldForDeliveredHubOrderEvenWithPriorRejectedBooking() {
+        order.setEscrowStatus(EscrowStatus.FROZEN);
+        var failedFirstBooking = new Shipment();
+        failedFirstBooking.setLeg("CENTER_TO_BUYER");
+        failedFirstBooking.setProvider("LALAMOVE");
+        failedFirstBooking.setStatus("FAILED");
+        failedFirstBooking.setProviderStatus("REJECTED");
+
+        var deliveredReplacement = new Shipment();
+        deliveredReplacement.setLeg("CENTER_TO_BUYER");
+        deliveredReplacement.setProvider("LALAMOVE");
+        deliveredReplacement.setStatus("DELIVERED");
+        deliveredReplacement.setProviderStatus("COMPLETED");
+
+        when(shipments.findByOrderIdOrderByCreatedAtAsc(order.getId()))
+                .thenReturn(List.of(failedFirstBooking, deliveredReplacement));
+
+        service.resolve(mapper.toResponse(report, json),
+                new Resolve(Decision.DISMISSED, ResponsibleParty.NONE, "Bác bỏ"),
+                ResponsibleParty.NONE);
+
+        assertEquals(EscrowStatus.HELD, order.getEscrowStatus());
+    }
+
     @Test void shipmentMustUseAnApprovedReportForItsOwnOrder() {
         assertThrows(BadRequestException.class, () -> service.approvedReturn(order, null));
         assertThrows(ConflictException.class, () -> service.approvedReturn(order, report.getId()));
@@ -185,7 +209,11 @@ class OrderDisputeServiceImplTest {
         assertEquals(now, report.getRefundedAt()); assertEquals(actor, report.getRefundedBy());
         assertEquals(order.getFinalPrice(), report.getRefundAmount());
         verify(reputation).confirmSellerFault(any(), eq(actor), any());
-        verify(notifications, times(2)).notifyInApp(any(), anyString(), anyString(), any(NotificationType.class), any(), anyString(), anyString());
+        verify(notifications).notifyInApp(eq(report.getReporterId()), anyString(), anyString(),
+                eq(NotificationType.REPORT), eq(report.getId()), eq("REPORT"), eq("/reports/" + report.getId()));
+        verify(notifications).notifyInApp(eq(report.getSellerId()), anyString(), anyString(),
+                eq(NotificationType.REPORT), eq(report.getId()), eq("REPORT"), isNull());
+        verifyNoMoreInteractions(notifications);
     }
 
     private Resolve approval() {

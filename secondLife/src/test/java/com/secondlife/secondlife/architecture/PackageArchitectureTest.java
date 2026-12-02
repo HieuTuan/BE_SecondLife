@@ -29,6 +29,7 @@ class PackageArchitectureTest {
                 if (dependency.startsWith(ROOT + ".repository.")
                         || dependency.startsWith(ROOT + ".entity.")
                         || dependency.startsWith(ROOT + ".service.impl.")
+                        || dependency.startsWith("org.springframework.jdbc.")
                         || dependency.startsWith("jakarta.persistence.")) {
                     violations.add(type.getSimpleName() + "." + field.getName() + " -> " + dependency);
                 }

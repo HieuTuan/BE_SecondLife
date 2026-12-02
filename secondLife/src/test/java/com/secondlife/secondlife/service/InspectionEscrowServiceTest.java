@@ -7,17 +7,22 @@ import com.secondlife.secondlife.enums.InspectionFeePayer;
 import com.secondlife.secondlife.enums.InspectionOrderStatus;
 import com.secondlife.secondlife.enums.InspectionOrderType;
 import com.secondlife.secondlife.enums.InspectionSettlementOutcome;
+import com.secondlife.secondlife.enums.NotificationType;
 import com.secondlife.secondlife.enums.WalletTransactionReferenceType;
 import com.secondlife.secondlife.exception.ConflictException;
+import com.secondlife.secondlife.mapper.InspectionOrderMapper;
 import com.secondlife.secondlife.repository.InspectionOrderRepository;
 import com.secondlife.secondlife.repository.PostRepository;
+import com.secondlife.secondlife.repository.UserRepository;
+import com.secondlife.secondlife.service.impl.InspectionEscrowServiceImpl;
+
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.Test;
 import org.mockito.InjectMocks;
-import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.mockito.Mock;
 
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -42,19 +47,22 @@ class InspectionEscrowServiceTest {
     private PostRepository postRepository;
 
     @Mock
-    private com.secondlife.secondlife.mapper.InspectionOrderMapper inspectionOrderMapper;
+    private InspectionOrderMapper inspectionOrderMapper;
 
     @Mock
     private NotificationService notificationService;
 
     @Mock
-    private com.secondlife.secondlife.repository.UserRepository userRepository;
+    private UserRepository userRepository;
 
     @Mock
     private InspectionFeeSettlementService feeSettlementService;
 
+    @Mock
+    private SystemWalletService systemWallet;
+
     @InjectMocks
-    private com.secondlife.secondlife.service.impl.InspectionEscrowServiceImpl escrowService;
+    private InspectionEscrowServiceImpl escrowService;
 
     private UUID buyerId;
     private UUID sellerId;
@@ -85,6 +93,35 @@ class InspectionEscrowServiceTest {
         order.setBuyerFeeShare(BigDecimal.valueOf(100000));
         order.setSellerFeeShare(BigDecimal.valueOf(100000));
         order.setPaymentDeadline(Instant.now().plus(6, ChronoUnit.HOURS));
+    }
+
+    @Test
+    void fundedOrderNotifiesOnlyItsSelectedCenter() {
+        User center = new User();
+        center.setId(UUID.randomUUID());
+        order.setInspectionCenter(center);
+        order.setBuyerPaidAt(Instant.now());
+        when(inspectionOrderRepository.findByIdForUpdate(orderId)).thenReturn(Optional.of(order));
+        when(inspectionOrderRepository.save(any(InspectionOrder.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        escrowService.payInspectionFee(sellerId, orderId);
+
+        verify(notificationService).notify(eq(center.getId()), anyString(), anyString(), eq(NotificationType.INSPECTION),
+                eq(orderId), eq("INSPECTION_ORDER"), anyString());
+        verifyNoMoreInteractions(notificationService);
+        verify(userRepository, never()).findActiveInspectionCenterUserIds();
+    }
+
+    @Test
+    void sellerPaysServiceButBuyerMustStillFundTheirCommitmentDeposit() {
+        order.setBuyerFeeShare(BigDecimal.ZERO);
+        order.setBuyerCommitmentDeposit(new BigDecimal("5000"));
+        when(inspectionOrderRepository.findByIdForUpdate(orderId)).thenReturn(Optional.of(order));
+        when(inspectionOrderRepository.save(any(InspectionOrder.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        escrowService.payInspectionFee(sellerId, orderId);
+        assertEquals("WAITING_FEE_PAYMENT", order.getStatus());
+        escrowService.payInspectionFee(buyerId, orderId);
+        assertEquals("CONFIRMED_PENDING_DISPATCH", order.getStatus());
     }
 
     @Test
@@ -119,7 +156,7 @@ class InspectionEscrowServiceTest {
     }
 
     @Test
-    @DisplayName("Quá hạn 6 tiếng: Nộp tiền thất bại và kích hoạt hoàn tiền tự động qua feeSettlementService")
+    @DisplayName("Quá hạn: Từ chối nộp thêm phí và để tác vụ hết hạn thực hiện hoàn tiền")
     void testPaymentDeadlineExpired() {
         order.setPaymentDeadline(Instant.now().minus(1, ChronoUnit.MINUTES));
         order.setBuyerPaidAt(Instant.now().minus(2, ChronoUnit.HOURS)); // Buyer đã nộp trước
@@ -127,19 +164,32 @@ class InspectionEscrowServiceTest {
 
         assertThrows(ConflictException.class, () -> escrowService.payInspectionFee(sellerId, orderId));
 
-        verify(feeSettlementService, times(1)).settle(eq(order), eq(InspectionSettlementOutcome.PAYMENT_EXPIRED), any());
-        assertEquals(InspectionOrderStatus.PAYMENT_EXPIRED.name(), order.getStatus());
+        verifyNoInteractions(walletService, systemWallet, feeSettlementService);
+        assertEquals(InspectionOrderStatus.WAITING_FEE_PAYMENT.name(), order.getStatus());
+    }
+
+    @Test
+    void staleExpirationJobCannotExpireAnOrderWithARenewedPaymentDeadline() {
+        order.setPaymentDeadline(Instant.now().plusSeconds(60));
+        when(inspectionOrderRepository.findByIdForUpdate(orderId)).thenReturn(Optional.of(order));
+
+        escrowService.refundExpiredOrder(order);
+
+        assertEquals(InspectionOrderStatus.WAITING_FEE_PAYMENT.name(), order.getStatus());
+        verifyNoInteractions(feeSettlementService);
     }
 
     @Test
     @DisplayName("refundExpiredOrder: Hoàn trả tiền qua feeSettlementService và mở lại post về ACTIVE")
     void testRefundExpiredOrder() {
+        order.setPaymentDeadline(Instant.now().minusSeconds(1));
         order.setBuyerPaidAt(Instant.now().minus(2, ChronoUnit.HOURS));
         Post post = new Post();
         post.setId(UUID.randomUUID());
         post.setStatus("RESERVED");
         order.setPost(post);
 
+        when(inspectionOrderRepository.findByIdForUpdate(orderId)).thenReturn(Optional.of(order));
         when(postRepository.findById(post.getId())).thenReturn(Optional.of(post));
 
         escrowService.refundExpiredOrder(order);

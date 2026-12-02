@@ -1,12 +1,14 @@
 package com.secondlife.secondlife.controller;
 
 import com.secondlife.secondlife.common.ApiResponse;
+import com.secondlife.secondlife.dto.request.ConfirmShipmentCashRequest;
 import com.secondlife.secondlife.dto.request.CreateShipmentRequest;
 import com.secondlife.secondlife.dto.request.ReconcileShipmentRequest;
 import com.secondlife.secondlife.dto.request.ShippingDecisionRequest;
 import com.secondlife.secondlife.dto.request.ShippingParcel;
 import com.secondlife.secondlife.dto.response.ShipmentEventResponse;
 import com.secondlife.secondlife.dto.response.ShipmentResponse;
+import com.secondlife.secondlife.dto.response.InspectionReturnQuoteResponse;
 import com.secondlife.secondlife.security.CurrentUserProvider;
 import com.secondlife.secondlife.security.userdetails.CustomUserDetails;
 import com.secondlife.secondlife.service.ShipmentService;
@@ -48,7 +50,7 @@ public class ShipmentController {
         return ApiResponse.success(quotes.saveParcel(actor(user),postId,body));
     }
     @PostMapping("/orders/{orderId}/shipments")
-    @PreAuthorize("#body.leg() != 'BUYER_TO_SELLER' or (hasRole('STAFF') and hasAuthority('STAFF_DISPUTE_REVIEW')) or (hasRole('ADMIN') and hasAuthority('ADMIN_RBAC_MANAGE'))")
+    @PreAuthorize("isAuthenticated() and (#body.leg() != 'BUYER_TO_SELLER' or hasRole('BUYER'))")
     public ApiResponse<ShipmentResponse> create(@AuthenticationPrincipal CustomUserDetails user,@PathVariable UUID orderId,@Valid @RequestBody CreateShipmentRequest body) {
         return ApiResponse.success(shipments.createForOrder(actor(user),staff(),orderId,body));
     }
@@ -58,11 +60,29 @@ public class ShipmentController {
     }
     @PostMapping("/inspection-orders/{inspectionId}/shipments") @PreAuthorize("isAuthenticated()")
     public ApiResponse<ShipmentResponse> inspectionCreate(@AuthenticationPrincipal CustomUserDetails user,@PathVariable UUID inspectionId,@Valid @RequestBody CreateShipmentRequest body) {
-        return ApiResponse.success(shipments.createForInspection(actor(user),staff(),inspectionId,body));
+        UUID actorId = actor(user);
+        boolean operator = staff();
+        boolean center = SecurityContextHolder.getContext().getAuthentication().getAuthorities().stream()
+                .anyMatch(a -> "ROLE_INSPECTION_CENTER".equals(a.getAuthority()));
+        if (center && ("CENTER_TO_BUYER".equals(body.leg()) || "CENTER_TO_SELLER".equals(body.leg()))) {
+            return ApiResponse.success(shipments.createCenterDelivery(actorId, inspectionId, body));
+        }
+        return ApiResponse.success(shipments.createForInspection(actorId, operator, inspectionId, body));
     }
+    @PostMapping("/inspection-orders/{inspectionId}/shipments/return-quote")
+    @PreAuthorize("hasRole('INSPECTION_CENTER')")
+    public ApiResponse<InspectionReturnQuoteResponse> returnQuote(@AuthenticationPrincipal CustomUserDetails user,
+                                                                  @PathVariable UUID inspectionId) {
+        return ApiResponse.success(shipments.quoteCenterReturn(actor(user), inspectionId));
+    }
+
     @GetMapping("/inspection-orders/{inspectionId}/shipments")
-    public ApiResponse<List<ShipmentResponse>> inspection(@AuthenticationPrincipal CustomUserDetails user,@PathVariable UUID inspectionId) {
-        return ApiResponse.success(shipments.inspectionShipments(actor(user),staff(),inspectionId));
+    public ApiResponse<List<ShipmentResponse>> inspection(
+            @AuthenticationPrincipal CustomUserDetails user, @PathVariable UUID inspectionId) {
+        UUID actorId = actor(user);
+        boolean center = user.getAuthorities().stream()
+                .anyMatch(authority -> "ROLE_INSPECTION_CENTER".equals(authority.getAuthority()));
+        return ApiResponse.success(shipments.inspectionShipments(actorId, staff(), center, inspectionId));
     }
     @GetMapping("/shipments/{shipmentId}/events")
     public ApiResponse<List<ShipmentEventResponse>> events(@AuthenticationPrincipal CustomUserDetails user,@PathVariable UUID shipmentId) {
@@ -86,6 +106,14 @@ public class ShipmentController {
     public ApiResponse<ShipmentResponse> sync(@AuthenticationPrincipal CustomUserDetails user,@PathVariable UUID shipmentId) {
         return ApiResponse.success(shipments.sync(actor(user),staff(),shipmentId));
     }
+    @PostMapping("/shipments/{shipmentId}/cash-confirmation")
+    @PreAuthorize("(hasRole('STAFF') and hasAuthority('STAFF_DISPUTE_REVIEW')) or (hasRole('ADMIN') and hasAuthority('ADMIN_RBAC_MANAGE'))")
+    @Operation(summary = "Verify a simulated inspection shipment cash payment and reimburse the recorded payer")
+    public ApiResponse<ShipmentResponse> confirmCashPayment(@AuthenticationPrincipal CustomUserDetails user,
+            @PathVariable UUID shipmentId, @Valid @RequestBody ConfirmShipmentCashRequest request) {
+        return ApiResponse.success(shipments.confirmCashPayment(actor(user), staff(), shipmentId, request));
+    }
+
     @PostMapping("/shipments/{shipmentId}/refund") @PreAuthorize("(hasRole('STAFF') and hasAuthority('STAFF_DISPUTE_REVIEW')) or (hasRole('ADMIN') and hasAuthority('ADMIN_RBAC_MANAGE'))")
     public ApiResponse<ShipmentResponse> refund(@AuthenticationPrincipal CustomUserDetails user,@PathVariable UUID shipmentId,@Valid @RequestBody ShippingDecisionRequest body) {
         return ApiResponse.success(shipments.refundReturned(actor(user),staff(),shipmentId,body.reason(),body.responsibleParty()));

@@ -1,6 +1,11 @@
 package com.secondlife.secondlife.seeder;
 
-import com.secondlife.secondlife.entity.*;
+import com.secondlife.secondlife.entity.Permission;
+import com.secondlife.secondlife.entity.Role;
+import com.secondlife.secondlife.entity.RolePermission;
+import com.secondlife.secondlife.entity.SellerVerification;
+import com.secondlife.secondlife.entity.User;
+import com.secondlife.secondlife.entity.UserProfile;
 import com.secondlife.secondlife.enums.AccountStatus;
 import com.secondlife.secondlife.enums.EkycStatus;
 import com.secondlife.secondlife.enums.PermissionCode;
@@ -24,7 +29,14 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.EnumMap;
+import java.util.EnumSet;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 
 @Slf4j
 @Component
@@ -134,11 +146,6 @@ public class RbacDataSeeder implements ApplicationRunner {
         seedInspectionCenterUser(roles.get(RoleCode.INSPECTION_CENTER));
         seedInspectorUser(roles.get(RoleCode.INSPECTOR));
         seedStaffUser(roles.get(RoleCode.STAFF));
-
-        // Ensure all users with SELLER role have an approved seller verification in database
-        userRepository.findAll().stream()
-                .filter(u -> u.hasRole(RoleCode.SELLER.name()))
-                .forEach(this::ensureSellerVerification);
 
         log.info("RBAC and Initial Data Seeding completed successfully.");
     }
@@ -353,8 +360,7 @@ public class RbacDataSeeder implements ApplicationRunner {
         User sellerUser = userRepository.findByEmailIgnoreCase(normalizedSellerEmail).orElse(null);
 
         if (sellerUser != null) {
-            log.warn("Seller seed account already exists; ensuring approved seller verification");
-            ensureSellerVerification(sellerUser);
+            log.info("Seller seed account [{}] already exists; skipping", normalizedSellerEmail);
             return;
         }
 

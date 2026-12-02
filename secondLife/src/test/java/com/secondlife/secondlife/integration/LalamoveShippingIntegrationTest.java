@@ -62,7 +62,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "app.shipping.lalamove.key=pk_test_integration", "app.shipping.lalamove.secret=sk_test_integration",
         "app.shipping.lalamove.base-url=https://rest.sandbox.lalamove.com/v3",
         "app.shipping.lalamove.market=VN", "app.shipping.lalamove.language=vi_VN",
-        "app.shipping.lalamove.timeout-ms=5000",
+        "app.shipping.lalamove.timeout-ms=5000", "app.orders.dispute-refund.interval-ms=3600000",
         "app.shipping.lalamove.max-response-characters=4194304", "app.shipping.lalamove.webhook-max-future-skew-seconds=300"
 })
 class LalamoveShippingIntegrationTest {
@@ -90,7 +90,9 @@ class LalamoveShippingIntegrationTest {
     @Autowired JdbcTemplate jdbc;
     @Autowired JwtTokenProvider jwt;
     @Autowired com.secondlife.secondlife.service.OrderAutoReleaseService autoRelease;
+    @Autowired com.secondlife.secondlife.scheduler.OrderDisputeRefundScheduler disputeRefunds;
     @Autowired com.secondlife.secondlife.service.OrderService orderService;
+    @Autowired com.secondlife.secondlife.service.ShipmentService shipmentService;
     @Autowired com.secondlife.secondlife.repository.OrderRepository orderRepository;
     @MockitoBean(name = "orderReleaseClock") Clock releaseClock;
     @MockitoBean ShippingProvider carrier;
@@ -192,6 +194,66 @@ class LalamoveShippingIntegrationTest {
         assertEquals(1, transactions(orderId, "REFUND"));
     }
 
+    @Test
+    void adminFiltersSystemWalletHistoryBeforeCountingAndPaginating() throws Exception {
+        Fixture cancelled = fixture();
+        UUID cancelledId = checkout(cancelled, quoteId(quote(cancelled)));
+        mvc.perform(put("/api/v1/orders/{id}/cancel", cancelledId).header("Authorization", bearer(cancelled.buyer())))
+                .andExpect(status().isOk());
+
+        UUID completedId = deliveredOrder(cancelled);
+        mvc.perform(put("/api/v1/orders/{id}/delivered", completedId).header("Authorization", bearer(cancelled.buyer())))
+                .andExpect(status().isOk());
+
+        String history = "/api/v1/admin/system-wallet/transactions";
+        String admin = bearer(user("ADMIN", BigDecimal.ZERO));
+        String staff = bearer(user("STAFF", BigDecimal.ZERO));
+        mvc.perform(get(history).header("Authorization", staff)
+                        .param("orderId", cancelledId.toString()).param("hasShipping", "true")
+                        .param("page", "0").param("size", "1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items[0].type").value("REFUND"))
+                .andExpect(jsonPath("$.data.items[0].shippingDelta").value(-27000))
+                .andExpect(jsonPath("$.data.totalElements").value(2))
+                .andExpect(jsonPath("$.data.totalPages").value(2));
+        mvc.perform(get(history).header("Authorization", admin)
+                        .param("orderId", cancelledId.toString()).param("hasShipping", "true")
+                        .param("page", "1").param("size", "1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items[0].type").value("PAYMENT_HOLD"))
+                .andExpect(jsonPath("$.data.items[0].shippingDelta").value(27000))
+                .andExpect(jsonPath("$.data.totalElements").value(2));
+
+        mvc.perform(get(history).header("Authorization", admin)
+                        .param("orderId", cancelledId.toString()).param("type", "REFUND").param("hasShipping", "true"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items[0].orderId").value(cancelledId.toString()))
+                .andExpect(jsonPath("$.data.totalElements").value(1));
+        mvc.perform(get(history).header("Authorization", admin)
+                        .param("orderId", completedId.toString()).param("hasShipping", "false"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items[0].type").value("SETTLEMENT"))
+                .andExpect(jsonPath("$.data.items[0].fundCategory").value("PRODUCT_ESCROW"))
+                .andExpect(jsonPath("$.data.items[0].shippingDelta").value(0))
+                .andExpect(jsonPath("$.data.items[1].fundCategory").value("COMMISSION"))
+                .andExpect(jsonPath("$.data.totalElements").value(2));
+        mvc.perform(get(history).header("Authorization", admin)
+                        .param("orderId", cancelledId.toString()).param("sort", "id,asc").param("size", "1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items[0].type").value("PAYMENT_HOLD"));
+        mvc.perform(get(history).header("Authorization", admin).param("orderId", UUID.randomUUID().toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items").isEmpty())
+                .andExpect(jsonPath("$.data.totalElements").value(0));
+
+        mvc.perform(get(history).header("Authorization", bearer(cancelled.buyer())).param("hasShipping", "true"))
+                .andExpect(status().isForbidden());
+        mvc.perform(get(history).header("Authorization", admin).param("type", "UNKNOWN"))
+                .andExpect(status().isBadRequest());
+        mvc.perform(get(history).header("Authorization", admin).param("orderId", "invalid"))
+                .andExpect(status().isBadRequest());
+    }
+
     private void assertReputationOnce(User seller,UUID orderId) {
         assertEquals(1L,jdbc.queryForObject("SELECT good_transactions FROM seller_reputations WHERE seller_id=?",Long.class,seller.getId()));
         assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM seller_reputation_events WHERE order_id=? AND event_type='ORDER_COMPLETED'",Integer.class,orderId));
@@ -214,6 +276,41 @@ class LalamoveShippingIntegrationTest {
         mvc.perform(put("/api/v1/orders/"+buyerCancelled+"/cancel").header("Authorization",bearer(other.buyer()))).andExpect(status().isOk());
         mvc.perform(get("/api/v1/sellers/"+other.seller().getId()+"/reputation")).andExpect(status().isOk())
             .andExpect(jsonPath("$.data.score").value(org.hamcrest.Matchers.nullValue())).andExpect(jsonPath("$.data.evaluatedOrders").value(0));
+    }
+
+    @Test void confirmedDeliveryWebhookWinsOverARecentPickedUpObservation() throws Exception {
+        Fixture f = fixture();
+        UUID id = checkout(f, quoteId(quote(f)));
+        JsonNode shipment = create(f.seller(), id, UUID.randomUUID());
+        String code = shipment.path("orderCode").asText();
+        Instant deliveredAt = Instant.now().minusSeconds(3);
+        when(carrier.detail(code)).thenReturn(json(Map.of("order_code", code, "status", "PICKED_UP")));
+
+        mvc.perform(post("/api/v1/shipments/" + shipment.path("shipmentId").asText() + "/sync")
+                .header("Authorization", bearer(f.buyer()))).andExpect(status().isOk());
+        assertOrder(id, "SHIPPED", "HELD");
+
+        callback(event(code, "COMPLETED", deliveredAt, UUID.randomUUID().toString(), FEE)).andExpect(status().isOk());
+        assertOrder(id, "DELIVERED", "HELD");
+    }
+
+    @Test void backgroundCheckUpdatesDeliveryWithoutAClientSyncOrWebhook() throws Exception {
+        Fixture f = fixture();
+        UUID id = checkout(f, quoteId(quote(f)));
+        JsonNode shipment = create(f.seller(), id, UUID.randomUUID());
+        UUID shipmentId = UUID.fromString(shipment.path("shipmentId").asText());
+        String code = shipment.path("orderCode").asText();
+        jdbc.update("UPDATE shipments SET created_at = now() - interval '59 days' WHERE id = ?", shipmentId);
+        when(carrier.detail(code)).thenReturn(json(Map.of("order_code", code, "status", "COMPLETED", "total_fee", FEE)));
+
+        shipmentService.pollNextLalamoveShipment();
+        shipmentService.pollNextLalamoveShipment();
+
+        assertOrder(id, "DELIVERED", "HELD");
+        assertEquals("DELIVERED", jdbc.queryForObject("SELECT status FROM shipments WHERE id = ?", String.class, shipmentId));
+        assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM shipment_events WHERE shipment_id = ? AND type = 'RECONCILIATION'",
+                Integer.class, shipmentId));
+        verify(carrier, times(1)).detail(code);
     }
 
     @Test void syncObservationDoesNotInventPickupTimeAndOlderVerifiedPickupStillSuppliesActualTimestamp() throws Exception {
@@ -270,6 +367,22 @@ class LalamoveShippingIntegrationTest {
                 .header("Authorization", bearer(admin))).andExpect(status().isOk()).andReturn()).path("data");
         assertEquals("SETTLEMENT", history.path("items").get(0).path("type").asText());
         assertEquals(id.toString(), history.path("items").get(0).path("orderId").asText());
+        String path = "/api/v1/admin/system-wallet/transactions";
+        mvc.perform(get(path).header("Authorization", bearer(admin)).param("orderId", id.toString())
+                        .param("type", "SETTLEMENT").param("fundCategory", "PRODUCT_ESCROW"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.totalElements").value(1))
+                .andExpect(jsonPath("$.data.items[0].totalDelta").value(950000))
+                .andExpect(jsonPath("$.data.items[0].deltaAction").value("MINUS"));
+        mvc.perform(get(path).header("Authorization", bearer(admin)).param("orderId", id.toString())
+                        .param("type", "SETTLEMENT").param("fundCategory", "COMMISSION"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.totalElements").value(1))
+                .andExpect(jsonPath("$.data.items[0].totalDelta").value(50000))
+                .andExpect(jsonPath("$.data.items[0].deltaAction").value("PLUS"))
+                .andExpect(jsonPath("$.data.items[0].userShippingFee").value(27000));
+        mvc.perform(get(path).header("Authorization", bearer(admin)).param("fundCategory", "UNKNOWN"))
+                .andExpect(status().isBadRequest());
     }
 
     @Test void buyerConfirmationAndAutomaticSettlementRacingPaySellerOnlyOnce() throws Exception {
@@ -322,43 +435,51 @@ class LalamoveShippingIntegrationTest {
         assertMoney(new BigDecimal("950000"), balance(f.seller()));
     }
 
-    @org.junit.jupiter.params.ParameterizedTest @org.junit.jupiter.params.provider.ValueSource(strings={"SELLER","BUYER","CARRIER"})
-    void approvedReturnFreezesEscrowAndRefundsProductWithoutPayingSellerOrCommission(String responsibleParty) throws Exception {
+    @Test
+    void approvedReturnAutomaticallyRefundsProductWithoutPayingSellerOrCommission() throws Exception {
         Fixture f = fixture(); User admin = user("ADMIN", BigDecimal.ZERO);
         JsonNode before = systemWallet(admin); UUID id = deliveredOrder(f);
+        UUID evidenceId = UUID.randomUUID();
+        jdbc.update("INSERT INTO report_evidence_uploads(id,owner_id,storage_id,content_type,size_bytes) VALUES (?,?,?,'image/png',3)",
+                evidenceId, f.buyer().getId(), "shipping-dispute/" + evidenceId);
         JsonNode report = tree(mvc.perform(post("/api/v1/reports").header("Authorization", bearer(f.buyer()))
                 .contentType(MediaType.APPLICATION_JSON).content(body(Map.of("requestId", UUID.randomUUID(), "orderId", id,
-                        "reasonCode", "MISLEADING_DESCRIPTION", "description", "Delivered product differs from its listing", "evidenceUrls", List.of()))))
+                        "reasonCode", "MISLEADING_DESCRIPTION", "description", "Delivered product differs from its listing",
+                        "evidenceUrls", List.of("/api/v1/reports/evidence/" + evidenceId)))))
                 .andExpect(status().isCreated()).andReturn()).path("data");
         UUID reportId = UUID.fromString(report.path("id").asText());
+        mvc.perform(post("/api/v1/reports/" + reportId + "/responses").header("Authorization", bearer(f.seller()))
+                .contentType(MediaType.APPLICATION_JSON).content(body(Map.of("requestId", UUID.randomUUID(),
+                        "description", "Seller response for the returned product", "evidenceUrls", List.of()))))
+                .andExpect(status().isCreated());
         mvc.perform(post("/api/v1/staff/reports/" + reportId + "/start-review").header("Authorization", bearer(admin)))
                 .andExpect(status().isOk());
         mvc.perform(post("/api/v1/staff/reports/" + reportId + "/resolve").header("Authorization", bearer(admin))
-                .contentType(MediaType.APPLICATION_JSON).content(body(Map.of("decision", "CONFIRMED", "responsibleParty", responsibleParty,
+                .contentType(MediaType.APPLICATION_JSON).content(body(Map.of("decision", "CONFIRMED",
                         "reason", "Staff approved the product return", "resolutionAction", "RETURN_AND_REFUND"))))
                 .andExpect(status().isOk());
         JsonNode returned = tree(mvc.perform(post("/api/v1/orders/" + id + "/shipments")
-                .header("Authorization", bearer(admin)).contentType(MediaType.APPLICATION_JSON)
-                .content(body(Map.of("requestId", UUID.randomUUID(), "leg", "BUYER_TO_SELLER", "reason", "Approved product return", "reportId", reportId))))
+                .header("Authorization", bearer(f.buyer())).contentType(MediaType.APPLICATION_JSON)
+                .content(body(Map.of("requestId", UUID.randomUUID(), "leg", "BUYER_TO_SELLER", "reportId", reportId))))
                 .andExpect(status().isOk()).andReturn()).path("data");
         assertOrder(id, "DELIVERED", "FROZEN");
         deliveredAt(id, Instant.now().minus(Duration.ofHours(49)));
         assertFalse(autoRelease.releaseIfDue(id));
         mvc.perform(put("/api/v1/orders/" + id + "/delivered").header("Authorization", bearer(f.buyer())))
                 .andExpect(status().isConflict());
-        callback(event(returned.path("orderCode").asText(), "COMPLETED", Instant.now().minusSeconds(1),
-                UUID.randomUUID().toString(), FEE)).andExpect(status().isOk());
-        for (int retry = 0; retry < 2; retry++)
-            mvc.perform(post("/api/v1/shipments/" + returned.path("shipmentId").asText() + "/refund")
-                    .header("Authorization", bearer(admin)).contentType(MediaType.APPLICATION_JSON)
-                    .content(body(Map.of("reason", "Product physically returned","responsibleParty",responsibleParty)))).andExpect(status().isOk());
+        var delivered = event(returned.path("orderCode").asText(), "COMPLETED", Instant.now().minusSeconds(1),
+                UUID.randomUUID().toString(), FEE);
+        callback(delivered).andExpect(status().isOk());
+        disputeRefunds.refundDeliveredReturns();
+        callback(delivered).andExpect(status().isOk());
+        disputeRefunds.refundDeliveredReturns();
         assertOrder(id, "CANCELLED", "REFUNDED");
         assertMoney(FUNDS.subtract(FEE), balance(f.buyer())); assertMoney(BigDecimal.ZERO, balance(f.seller()));
         assertEquals(0, transactions(id, "EARNING")); assertEquals(1, transactions(id, "REFUND"));
         assertEquals(1, systemTransactions(id, "REFUND"));
         mvc.perform(get("/api/v1/sellers/"+f.seller().getId()+"/reputation")).andExpect(status().isOk())
-            .andExpect(jsonPath("$.data.evaluatedOrders").value("SELLER".equals(responsibleParty)?1:0))
-            .andExpect(jsonPath("$.data.sellerReturnFaultOrders").value("SELLER".equals(responsibleParty)?1:0));
+            .andExpect(jsonPath("$.data.evaluatedOrders").value(1))
+            .andExpect(jsonPath("$.data.sellerReturnFaultOrders").value(1));
         JsonNode after = systemWallet(admin);
         assertMoney(before.path("heldBalance").decimalValue(), after.path("heldBalance").decimalValue());
         assertMoney(before.path("shippingBalance").decimalValue().add(FEE), after.path("shippingBalance").decimalValue());

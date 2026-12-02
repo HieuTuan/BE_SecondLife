@@ -1,7 +1,18 @@
 package com.secondlife.secondlife.entity;
 
 import com.secondlife.secondlife.enums.InspectionSettlementOutcome;
-import jakarta.persistence.*;
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
+import jakarta.persistence.FetchType;
+import jakarta.persistence.GeneratedValue;
+import jakarta.persistence.GenerationType;
+import jakarta.persistence.Id;
+import jakarta.persistence.JoinColumn;
+import jakarta.persistence.ManyToOne;
+import jakarta.persistence.OneToOne;
+import jakarta.persistence.Table;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
@@ -32,6 +43,12 @@ public class InspectionFeeSettlement {
     @Column(name = "total_collected", precision = 18, scale = 2, nullable = false)
     private BigDecimal totalCollected = BigDecimal.ZERO;
 
+    @Column(name = "seller_additional_collected", precision = 18, scale = 2, nullable = false)
+    private BigDecimal sellerAdditionalCollected = BigDecimal.ZERO;
+
+    @Column(name = "seller_outstanding_amount", precision = 18, scale = 2, nullable = false)
+    private BigDecimal sellerOutstandingAmount = BigDecimal.ZERO;
+
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "center_recipient_user_id")
     private User centerRecipientUser;
@@ -56,6 +73,24 @@ public class InspectionFeeSettlement {
 
     @Column(name = "platform_retained_amount", precision = 18, scale = 2, nullable = false)
     private BigDecimal platformRetainedAmount = BigDecimal.ZERO;
+
+    @Column(name = "return_original_reserve", precision = 18, scale = 2)
+    private BigDecimal returnOriginalReserve;
+
+    @Column(name = "return_quote_fee", precision = 18, scale = 2)
+    private BigDecimal returnQuoteFee;
+
+    @Column(name = "return_charge_shipment_id")
+    private UUID returnChargeShipmentId;
+
+    @Column(name = "return_buyer_collected", precision = 18, scale = 2, nullable = false)
+    private BigDecimal returnBuyerCollected = BigDecimal.ZERO;
+
+    @Column(name = "return_seller_collected", precision = 18, scale = 2, nullable = false)
+    private BigDecimal returnSellerCollected = BigDecimal.ZERO;
+
+    @Column(name = "return_shipping_settled_at")
+    private Instant returnShippingSettledAt;
 
     @Column(name = "settled_at", nullable = false)
     private Instant settledAt = Instant.now();

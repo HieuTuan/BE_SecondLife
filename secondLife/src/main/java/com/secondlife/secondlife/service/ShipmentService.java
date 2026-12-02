@@ -1,8 +1,10 @@
 package com.secondlife.secondlife.service;
 
+import com.secondlife.secondlife.dto.request.ConfirmShipmentCashRequest;
 import com.secondlife.secondlife.dto.request.CreateShipmentRequest;
 import com.secondlife.secondlife.dto.request.ReportRequests;
 import com.secondlife.secondlife.dto.response.ShipmentResponse;
+import com.secondlife.secondlife.dto.response.InspectionReturnQuoteResponse;
 import com.secondlife.secondlife.entity.ShipmentEvent;
 import tools.jackson.databind.JsonNode;
 
@@ -14,9 +16,13 @@ public interface ShipmentService {
 
     ShipmentResponse createForInspection(UUID actor, boolean staff, UUID inspectionId, CreateShipmentRequest request);
 
+    ShipmentResponse createCenterDelivery(UUID centerId, UUID inspectionId, CreateShipmentRequest request);
+
+    InspectionReturnQuoteResponse quoteCenterReturn(UUID centerId, UUID inspectionId);
+
     List<ShipmentResponse> orderShipments(UUID actor, boolean staff, UUID id);
 
-    List<ShipmentResponse> inspectionShipments(UUID actor, boolean staff, UUID id);
+    List<ShipmentResponse> inspectionShipments(UUID actor, boolean staff, boolean center, UUID id);
 
     List<ShipmentEvent> timeline(UUID actor, boolean staff, UUID id);
 
@@ -26,9 +32,13 @@ public interface ShipmentService {
 
     ShipmentResponse refundReturned(UUID actor, boolean staff, UUID id, String reason, ReportRequests.ResponsibleParty responsibleParty);
 
+    void refundDeliveredDisputeReturn(UUID shipmentId);
+    ShipmentResponse confirmCashPayment(UUID actor, boolean reviewer, UUID shipmentId, ConfirmShipmentCashRequest request);
+
     ShipmentResponse sync(UUID actor, boolean staff, UUID id);
 
     void receiveLalamove(JsonNode body);
+    void pollNextLalamoveShipment();
 
     ShipmentResponse reconcileCreation(UUID actor, boolean staff, UUID id, String code);
 

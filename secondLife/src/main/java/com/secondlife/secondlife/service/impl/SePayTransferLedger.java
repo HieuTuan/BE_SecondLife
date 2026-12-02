@@ -5,7 +5,8 @@ import com.secondlife.secondlife.exception.BadRequestException;
 import com.secondlife.secondlife.repository.SePayTransferReceiptRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
-import org.springframework.transaction.annotation.*;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.util.Locale;
 import java.util.regex.Pattern;

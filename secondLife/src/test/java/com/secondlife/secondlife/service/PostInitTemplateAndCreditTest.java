@@ -12,6 +12,7 @@ import com.secondlife.secondlife.entity.User;
 import com.secondlife.secondlife.enums.CreditType;
 import com.secondlife.secondlife.exception.AiProviderException;
 import com.secondlife.secondlife.integration.ai.AiChatGateway;
+import com.secondlife.secondlife.integration.ai.ListingPhotoContentReview;
 import com.secondlife.secondlife.mapper.PostMapper;
 import com.secondlife.secondlife.repository.AiChatMessageRepository;
 import com.secondlife.secondlife.repository.AiChatSessionRepository;
@@ -100,16 +101,14 @@ class PostInitTemplateAndCreditTest {
                 mock(ListingReviewService.class),
                 imageSimilarity,
                 listingFingerprint,
-                BigDecimal.valueOf(50000),
-                BigDecimal.valueOf(30000),
                 5,
                 10 * 1024 * 1024L,
                 1,
                 6,
                 mock(PostMapper.class),
                 null,
-                mock(com.secondlife.secondlife.common.validation.ImageUploadValidator.class)
-        );
+                mock(com.secondlife.secondlife.common.validation.ImageUploadValidator.class),
+                 mock(ListingPhotoContentReview.class), mock(AiValuationService.class));
 
         userId = UUID.randomUUID();
         categoryId = UUID.randomUUID();

@@ -1,15 +1,35 @@
 package com.secondlife.secondlife.entity;
 
+import com.secondlife.secondlife.enums.InspectionAppealStatus;
+import com.secondlife.secondlife.enums.InspectionAppointmentShift;
+import com.secondlife.secondlife.enums.InspectionAppointmentStatus;
+import com.secondlife.secondlife.enums.InspectionComplexityLevel;
 import com.secondlife.secondlife.enums.InspectionFeePayer;
 import com.secondlife.secondlife.enums.InspectionOrderType;
 import com.secondlife.secondlife.enums.InspectionScope;
-import jakarta.persistence.*;
+
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.Enumerated;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.FetchType;
+import jakarta.persistence.GeneratedValue;
+import jakarta.persistence.GenerationType;
+import jakarta.persistence.Id;
+import jakarta.persistence.JoinColumn;
+import jakarta.persistence.ManyToOne;
+import jakarta.persistence.PrePersist;
+import jakarta.persistence.PreUpdate;
+import jakarta.persistence.Table;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 
 @Entity
@@ -30,6 +50,43 @@ public class InspectionOrder {
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "inspector_id")
     private User inspector; // Được phân công sau bởi Manager
+
+    @Column(name = "inspector_confirmed", nullable = false)
+    private Boolean inspectorConfirmed = false;
+
+    @Column(name = "inspector_confirmed_at")
+    private Instant inspectorConfirmedAt;
+
+    @Column(name = "assignment_locked", nullable = false)
+    private Boolean assignmentLocked = false;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "inspection_center_id")
+    private User inspectionCenter;
+
+    @Column(name = "inspection_shipping_quote_id")
+    private UUID inspectionShippingQuoteId;
+
+    @Column(name = "pre_listing_quote_id")
+    private UUID preListingQuoteId;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "checklist_template_id")
+    private InspectionChecklistTemplate checklistTemplate;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "fee_proposal_id")
+    private InspectionFeeProposal feeProposal;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "complexity_level", length = 2)
+    private InspectionComplexityLevel complexityLevel;
+
+    @Column(name = "checklist_snapshot_json", columnDefinition = "TEXT")
+    private String checklistSnapshotJson;
+
+    @Column(name = "platform_fee_rate_snapshot", precision = 9, scale = 6)
+    private BigDecimal platformFeeRateSnapshot;
 
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "buyer_id")
@@ -59,6 +116,12 @@ public class InspectionOrder {
     @Column(name = "fee_payer", length = 30)
     private InspectionFeePayer feePayer = InspectionFeePayer.BUYER_PAYS;
 
+    @Column(name = "buyer_fee_percent")
+    private Integer buyerFeePercent;
+
+    @Column(name = "previous_buyer_fee_percent")
+    private Integer previousBuyerFeePercent;
+
     @Column(name = "status", nullable = false, length = 30)
     private String status = "PENDING"; // WAITING_FEE_PAYMENT, CONFIRMED_PENDING_DISPATCH, DISPATCHED, SCHEDULED, SHIPPING_TO_CENTER, INSPECTING, PASSED, FAILED, CANCELLED, PAYMENT_EXPIRED
 
@@ -70,6 +133,12 @@ public class InspectionOrder {
 
     @Column(name = "shipping_fee", precision = 18, scale = 2, nullable = false)
     private BigDecimal shippingFee = BigDecimal.ZERO; // Phí vận chuyển chiều đi
+
+    @Column(name = "cash_shipping_simulation", nullable = false)
+    private boolean cashShippingSimulation;
+
+    @Column(name = "corporate_shipping", nullable = false)
+    private boolean corporateShipping;
 
     @Column(name = "buyer_fee_share", precision = 18, scale = 2)
     private BigDecimal buyerFeeShare = BigDecimal.ZERO;
@@ -106,6 +175,40 @@ public class InspectionOrder {
 
     @Column(name = "appointment_scheduled_at")
     private Instant appointmentScheduledAt;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "appointment_shift", length = 10)
+    private InspectionAppointmentShift appointmentShift;
+
+    @Column(name = "appointment_note", length = 500)
+    private String appointmentNote;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "appointment_status", length = 30)
+    private InspectionAppointmentStatus appointmentStatus;
+
+    @Column(name = "counter_scheduled_at")
+    private Instant counterScheduledAt;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "counter_shift", length = 10)
+    private InspectionAppointmentShift counterShift;
+
+    @Column(name = "counter_note", length = 500)
+    private String counterNote;
+
+    @Column(name = "appointment_rejection_reason", length = 500)
+    private String appointmentRejectionReason;
+
+    @Column(name = "home_check_in_code")
+    private UUID homeCheckInCode;
+
+    @Column(name = "home_checked_in_at")
+    private Instant homeCheckedInAt;
+
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "evidence_photo_urls", columnDefinition = "jsonb")
+    private List<String> evidencePhotoUrls;
 
     @Column(name = "buyer_delivery_address_json", columnDefinition = "TEXT")
     private String buyerDeliveryAddressJson;
@@ -169,7 +272,7 @@ public class InspectionOrder {
 
     @Enumerated(EnumType.STRING)
     @Column(name = "appeal_status", length = 30)
-    private com.secondlife.secondlife.enums.InspectionAppealStatus appealStatus = com.secondlife.secondlife.enums.InspectionAppealStatus.NONE;
+    private InspectionAppealStatus appealStatus = InspectionAppealStatus.NONE;
 
     @Column(name = "appeal_reason", columnDefinition = "TEXT")
     private String appealReason;
@@ -196,6 +299,15 @@ public class InspectionOrder {
     @Column(name = "updated_at")
     private Instant updatedAt;
 
+    public int resolveBuyerFeePercent() {
+        if (buyerFeePercent != null) return buyerFeePercent;
+        return (feePayer == null ? InspectionFeePayer.BUYER_PAYS : feePayer).buyerPercent();
+    }
+
+    public BigDecimal buyerShareOf(BigDecimal amount) {
+        return InspectionFeePayer.buyerShare(amount, resolveBuyerFeePercent());
+    }
+
     @PrePersist
     protected void onCreate() {
         this.createdAt = Instant.now();
@@ -205,5 +317,29 @@ public class InspectionOrder {
     @PreUpdate
     protected void onUpdate() {
         this.updatedAt = Instant.now();
+    }
+
+    @jakarta.persistence.Transient
+    private final java.util.Set<UUID> removedInspectors = new java.util.HashSet<>();
+
+    public void setInspector(User next) {
+        if (inspector != null && inspector.getId() != null
+                && (next == null || !inspector.getId().equals(next.getId()))) {
+            removedInspectors.add(inspector.getId());
+        }
+        inspector = next;
+    }
+
+    @org.springframework.data.domain.DomainEvents
+    List<ResourceChanged> realtimeChanges() {
+        var current = ResourceChanged.owned("INSPECTION", id, buyer, seller, inspector, inspectionCenter);
+        var removed = removedInspectors.stream().filter(owner -> !current.owners().contains(owner)).toList();
+        return removed.isEmpty() ? List.of(current)
+                : List.of(current, new ResourceChanged("INSPECTION", null, removed));
+    }
+
+    @org.springframework.data.domain.AfterDomainEventPublication
+    void clearRemovedInspectors() {
+        removedInspectors.clear();
     }
 }

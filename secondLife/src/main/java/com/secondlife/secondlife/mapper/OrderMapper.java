@@ -1,12 +1,17 @@
 package com.secondlife.secondlife.mapper;
 
 import com.secondlife.secondlife.config.MapStructConfiguration;
+import com.secondlife.secondlife.dto.response.InspectionOrderResponse;
 import com.secondlife.secondlife.dto.response.OrderBankPaymentResponse;
+import com.secondlife.secondlife.dto.response.OrderFeedItemResponse;
 import com.secondlife.secondlife.dto.response.OrderFulfillmentResponse;
 import com.secondlife.secondlife.dto.response.OrderResponseDTO;
+import com.secondlife.secondlife.dto.response.OrderReturnResponse;
+import com.secondlife.secondlife.dto.response.SellerCommissionPreviewResponse;
 import com.secondlife.secondlife.entity.DepositRequest;
 import com.secondlife.secondlife.entity.Order;
 import com.secondlife.secondlife.enums.OrderPaymentMethod;
+import com.secondlife.secondlife.repository.OrderRepository.FeedRow;
 import org.mapstruct.Mapper;
 import org.mapstruct.Mapping;
 import org.springframework.stereotype.Component;
@@ -23,6 +28,12 @@ public class OrderMapper {
 
     public OrderResponseDTO toResponse(Order order, OrderBankPaymentResponse payment, BigDecimal totalAmount) {
         return delegate.toResponse(order, payment, totalAmount);
+    }
+
+    public OrderFeedItemResponse toFeedItem(FeedRow row, OrderResponseDTO order, InspectionOrderResponse inspection,
+                                            SellerCommissionPreviewResponse sellerCommissionPreview, OrderReturnResponse orderReturn,
+                                            boolean hasActiveDispute) {
+        return delegate.toFeedItem(row, order, inspection, sellerCommissionPreview, orderReturn, hasActiveDispute);
     }
 
     public OrderFulfillmentResponse toFulfillmentResponse(Order order) {
@@ -52,6 +63,7 @@ public class OrderMapper {
         @Mapping(target = "sellerReadyAt", source = "order.sellerReadyAt")
         @Mapping(target = "carrierPickedUpAt", source = "order.carrierPickedUpAt")
         @Mapping(target = "cancellationReasonCode", source = "order.cancellationReasonCode")
+        @Mapping(target = "deliveryAddress", source = "order.deliveryAddress")
         @Mapping(target = "postId", source = "order.post.id")
         @Mapping(target = "postTitle", source = "order.post.title")
         @Mapping(target = "buyerId", source = "order.buyer.id")
@@ -62,6 +74,21 @@ public class OrderMapper {
         @Mapping(target = "totalPaid", expression = "java(order.getPaymentMethod() == OrderPaymentMethod.BANK_TRANSFER && order.getPaidAt() == null ? BigDecimal.ZERO : totalAmount)")
         @Mapping(target = "confirmationStatus", expression = "java(OrderConfirmationMapper.confirmationStatus(order))")
         OrderResponseDTO toResponse(Order order, OrderBankPaymentResponse payment, BigDecimal totalAmount);
+
+        @Mapping(target = "order", source = "order")
+        @Mapping(target = "inspection", source = "inspection")
+        @Mapping(target = "buyerName", source = "row.buyerName")
+        @Mapping(target = "sellerName", source = "row.sellerName")
+        @Mapping(target = "postImageUrl", source = "row.postImageUrl")
+        @Mapping(target = "categoryId", source = "row.categoryId")
+        @Mapping(target = "itemId", source = "row.itemId")
+        @Mapping(target = "itemCondition", source = "row.itemCondition")
+        @Mapping(target = "sellerCommissionPreview", source = "sellerCommissionPreview")
+        @Mapping(target = "orderReturn", source = "orderReturn")
+        @Mapping(target = "hasActiveDispute", source = "hasActiveDispute")
+        OrderFeedItemResponse toFeedItem(FeedRow row, OrderResponseDTO order, InspectionOrderResponse inspection,
+                                         SellerCommissionPreviewResponse sellerCommissionPreview, OrderReturnResponse orderReturn,
+                                         boolean hasActiveDispute);
 
         @Mapping(target = "orderId", source = "id")
         @Mapping(target = "lateHandoverCandidate", expression = "java(order.getHandoverDeadline() != null && order.getCarrierPickedUpAt() != null && order.getCarrierPickedUpAt().isAfter(order.getHandoverDeadline()))")

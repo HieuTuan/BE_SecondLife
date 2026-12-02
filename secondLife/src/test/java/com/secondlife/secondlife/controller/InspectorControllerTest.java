@@ -5,16 +5,18 @@ import com.secondlife.secondlife.dto.response.InspectionChecklistItemResponse;
 import com.secondlife.secondlife.dto.response.InspectionChecklistResponse;
 import com.secondlife.secondlife.dto.response.InspectionOrderResponse;
 import com.secondlife.secondlife.exception.GlobalExceptionHandler;
+import com.secondlife.secondlife.exception.ConflictException;
 import com.secondlife.secondlife.security.CurrentUserProvider;
 import com.secondlife.secondlife.service.InspectionOrderChecklistService;
 import com.secondlife.secondlife.service.InspectionService;
+
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.Test;
 import org.mockito.InjectMocks;
-import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.mockito.Mock;
 import org.springframework.http.MediaType;
 import org.springframework.security.web.method.annotation.AuthenticationPrincipalArgumentResolver;
 import org.springframework.test.web.servlet.MockMvc;
@@ -93,7 +95,9 @@ class InspectorControllerTest {
                 ))
                 .build();
 
-        when(orderChecklistService.getForOrder(orderId)).thenReturn(checklist);
+        UUID actorId = UUID.randomUUID();
+        when(currentUserProvider.resolveUserId(any())).thenReturn(actorId);
+        when(orderChecklistService.getForOrder(actorId, orderId)).thenReturn(checklist);
 
         mockMvc.perform(get("/api/v1/inspector/orders/" + orderId + "/checklist"))
                 .andExpect(status().isOk())
@@ -186,6 +190,38 @@ class InspectorControllerTest {
     }
 
     @Test
+    void confirmTaskReturnsServerConfirmationFields() throws Exception {
+        UUID orderId = UUID.randomUUID();
+        UUID inspectorId = UUID.randomUUID();
+        java.time.Instant confirmedAt = java.time.Instant.parse("2026-11-18T00:00:00Z");
+        when(currentUserProvider.resolveUserId(any())).thenReturn(inspectorId);
+        when(inspectionService.confirmTask(inspectorId, orderId)).thenReturn(InspectionOrderResponse.builder()
+                .id(orderId).status("DISPATCHED").inspectorConfirmed(true)
+                .inspectorConfirmedAt(confirmedAt).assignmentLocked(true).build());
+
+        mockMvc.perform(post("/api/v1/inspector/orders/" + orderId + "/confirm-task"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("DISPATCHED"))
+                .andExpect(jsonPath("$.inspectorConfirmed").value(true))
+                .andExpect(jsonPath("$.inspectorConfirmedAt").value(confirmedAt.toString()))
+                .andExpect(jsonPath("$.assignmentLocked").value(true));
+    }
+
+    @Test
+    void assignmentReturnsConflictWhenTechnicianHasAccepted() throws Exception {
+        UUID orderId = UUID.randomUUID();
+        UUID inspectorId = UUID.randomUUID();
+        UUID managerId = UUID.randomUUID();
+        when(currentUserProvider.resolveUserId(any())).thenReturn(managerId);
+        when(inspectionService.assignInspector(orderId, inspectorId, managerId))
+                .thenThrow(new ConflictException("Kỹ thuật viên đã tiếp nhận đơn kiểm định. Quyền đổi KTV đã bị khóa!"));
+
+        mockMvc.perform(post("/api/v1/inspector/orders/" + orderId + "/assign")
+                        .param("inspectorId", inspectorId.toString()))
+                .andExpect(status().isConflict());
+    }
+
+    @Test
     @DisplayName("POST /api/v1/inspector/orders/{orderId}/start: KTV bắt đầu kiểm định chuyển trạng thái sang INSPECTING")
     void testStartInspection() throws Exception {
         UUID orderId = UUID.randomUUID();
@@ -198,7 +234,7 @@ class InspectorControllerTest {
                 .status("INSPECTING")
                 .build();
 
-        when(inspectionService.startInspection(eq(inspectorId), eq(orderId))).thenReturn(response);
+        when(inspectionService.startInspection(eq(inspectorId), eq(orderId), eq(null))).thenReturn(response);
 
         mockMvc.perform(post("/api/v1/inspector/orders/" + orderId + "/start"))
                 .andExpect(status().isOk())

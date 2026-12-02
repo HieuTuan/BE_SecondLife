@@ -4,28 +4,47 @@ import com.secondlife.secondlife.common.ApiResponse;
 import com.secondlife.secondlife.common.PageResponse;
 import com.secondlife.secondlife.dto.request.ConfirmInspectionPurchaseRequest;
 import com.secondlife.secondlife.dto.request.InspectionAppealRequest;
-import com.secondlife.secondlife.dto.request.InspectionBuyRequest;
 import com.secondlife.secondlife.dto.request.InspectionBuyerRespondRequest;
+import com.secondlife.secondlife.dto.request.InspectionBuyRequest;
 import com.secondlife.secondlife.dto.request.InspectionQuoteRequest;
 import com.secondlife.secondlife.dto.request.InspectionRejectPurchaseRequest;
 import com.secondlife.secondlife.dto.request.InspectionSealScanRequest;
 import com.secondlife.secondlife.dto.request.InspectionSellerRespondRequest;
+import com.secondlife.secondlife.dto.request.PayInspectionReturnFeeRequest;
+import com.secondlife.secondlife.dto.request.ShippingAddress;
+import com.secondlife.secondlife.dto.response.InspectionCenterOptionResponse;
+import com.secondlife.secondlife.dto.response.InspectionCheckInCodeResponse;
 import com.secondlife.secondlife.dto.response.InspectionOrderResponse;
 import com.secondlife.secondlife.dto.response.InspectionQuoteResponse;
+import com.secondlife.secondlife.dto.response.InspectionReturnFeeResponse;
 import com.secondlife.secondlife.dto.response.InspectionSealLogResponse;
 import com.secondlife.secondlife.dto.response.InspectionSealVerificationResponse;
 import com.secondlife.secondlife.security.CurrentUserProvider;
 import com.secondlife.secondlife.security.userdetails.CustomUserDetails;
 import com.secondlife.secondlife.service.InspectionEscrowService;
+import com.secondlife.secondlife.service.InspectionFeeSettlementService;
 import com.secondlife.secondlife.service.InspectionPricingService;
 import com.secondlife.secondlife.service.InspectionService;
+
 import io.swagger.v3.oas.annotations.Operation;
 import jakarta.validation.Valid;
 import org.springframework.data.domain.Pageable;
+import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
-import org.springframework.web.bind.annotation.*;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
 
+import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 @RestController
@@ -35,15 +54,18 @@ public class InspectionController {
     private final InspectionService inspectionService;
     private final InspectionPricingService pricingService;
     private final InspectionEscrowService escrowService;
+    private final InspectionFeeSettlementService settlementService;
     private final CurrentUserProvider currentUserProvider;
 
     public InspectionController(InspectionService inspectionService,
                                 InspectionPricingService pricingService,
                                 InspectionEscrowService escrowService,
+                                InspectionFeeSettlementService settlementService,
                                 CurrentUserProvider currentUserProvider) {
         this.inspectionService = inspectionService;
         this.pricingService = pricingService;
         this.escrowService = escrowService;
+        this.settlementService = settlementService;
         this.currentUserProvider = currentUserProvider;
     }
 
@@ -51,6 +73,12 @@ public class InspectionController {
     @Operation(summary = "Tính toán báo giá chi tiết kiểm định cho bài đăng (cả 2 gói Tại nhà và Tại trung tâm)")
     public ResponseEntity<InspectionQuoteResponse> getQuote(@Valid @RequestBody InspectionQuoteRequest request) {
         return ResponseEntity.ok(pricingService.quote(request));
+    }
+
+    @GetMapping("/centers")
+    @Operation(summary = "Danh sách trung tâm đang hoạt động để chọn khi lấy báo giá kiểm định")
+    public ApiResponse<List<InspectionCenterOptionResponse>> centers() {
+        return ApiResponse.success(pricingService.getAvailableCenters());
     }
 
     @PostMapping("/requests")
@@ -83,12 +111,25 @@ public class InspectionController {
     }
 
     @PostMapping("/orders/{orderId}/pay-fee")
-    @Operation(summary = "Người mua hoặc Người bán nộp phần phí kiểm định ký quỹ từ ví SecondLife (trong vòng 6h)")
+    @Operation(summary = "Người mua hoặc Người bán nộp phần phí kiểm định ký quỹ từ ví SecondLife trước paymentDeadline")
     public ResponseEntity<InspectionOrderResponse> payInspectionFee(
             @AuthenticationPrincipal CustomUserDetails userDetails,
-            @PathVariable UUID orderId) {
+            @PathVariable UUID orderId,
+            @RequestParam(required = false) UUID preListingQuoteId) {
         UUID userId = currentUserProvider.resolveUserId(userDetails);
-        return ResponseEntity.ok(escrowService.payInspectionFeeResponse(userId, orderId));
+        return ResponseEntity.ok(preListingQuoteId == null
+                ? escrowService.payInspectionFeeResponse(userId, orderId)
+                : escrowService.payInspectionFeeResponse(userId, orderId, preListingQuoteId));
+    }
+
+    @PostMapping("/orders/{orderId}/check-in-code")
+    @PreAuthorize("hasRole('SELLER')")
+    @Operation(summary = "Người bán lấy mã check-in kiểm định tại nhà để KTV quét")
+    public ResponseEntity<ApiResponse<InspectionCheckInCodeResponse>> homeCheckInCode(
+            @AuthenticationPrincipal CustomUserDetails userDetails, @PathVariable UUID orderId) {
+        UUID sellerId = currentUserProvider.resolveUserId(userDetails);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(ApiResponse.success(inspectionService.getOrCreateHomeCheckInCode(sellerId, orderId)));
     }
 
     @GetMapping("/orders/{orderId}")
@@ -118,6 +159,16 @@ public class InspectionController {
         UUID sellerId = currentUserProvider.resolveUserId(userDetails);
         return ResponseEntity.ok(ApiResponse.success(
                 PageResponse.from(inspectionService.getSellerOrders(sellerId, pageable))));
+    }
+
+    @PutMapping("/orders/{orderId}/delivery-address")
+    @Operation(summary = "Người mua chọn địa chỉ nhận hàng sau khi kiểm định đạt")
+    public ResponseEntity<InspectionOrderResponse> updatePurchaseDeliveryAddress(
+            @AuthenticationPrincipal CustomUserDetails userDetails,
+            @PathVariable UUID orderId,
+            @Valid @RequestBody ShippingAddress address) {
+        UUID buyerId = currentUserProvider.resolveUserId(userDetails);
+        return ResponseEntity.ok(inspectionService.updatePurchaseDeliveryAddress(buyerId, orderId, address));
     }
 
     @PostMapping("/orders/{orderId}/confirm-purchase")
@@ -159,6 +210,32 @@ public class InspectionController {
         UUID sellerId = currentUserProvider.resolveUserId(userDetails);
         return ResponseEntity.ok(ApiResponse.success(
                 "Đã xác nhận chấp nhận kết quả kiểm định không đạt", inspectionService.acceptFailedResult(sellerId, orderId)));
+    }
+
+    @GetMapping("/orders/{orderId}/return-fee")
+    @PreAuthorize("isAuthenticated()")
+    @Operation(summary = "Xem chi tiết đối soát và công nợ bù cước hoàn từ Hub về người bán")
+    public ResponseEntity<ApiResponse<InspectionReturnFeeResponse>> getReturnFee(
+            @AuthenticationPrincipal CustomUserDetails userDetails,
+            @PathVariable UUID orderId) {
+        UUID actorId = currentUserProvider.resolveUserId(userDetails);
+        boolean staff = SecurityContextHolder.getContext().getAuthentication().getAuthorities().stream()
+                .anyMatch(authority -> Set.of("ROLE_ADMIN", "ROLE_STAFF").contains(authority.getAuthority()));
+        return ResponseEntity.ok(ApiResponse.success(
+                settlementService.getReturnFee(actorId, staff, orderId)));
+    }
+
+    @PostMapping("/orders/{orderId}/return-fee/pay")
+    @PreAuthorize("isAuthenticated()")
+    @Operation(summary = "Người mua hoặc người bán nộp bổ sung công nợ cước hoàn từ ví")
+    public ResponseEntity<ApiResponse<InspectionReturnFeeResponse>> payReturnFee(
+            @AuthenticationPrincipal CustomUserDetails userDetails,
+            @PathVariable UUID orderId,
+            @Valid @RequestBody PayInspectionReturnFeeRequest request) {
+        UUID actorId = currentUserProvider.resolveUserId(userDetails);
+        return ResponseEntity.ok(ApiResponse.success(
+                "Nộp bổ sung cước hoàn thành công",
+                settlementService.payReturnFee(actorId, orderId, request.maxAmount())));
     }
 
     @GetMapping("/seal/{tamperSealId}")

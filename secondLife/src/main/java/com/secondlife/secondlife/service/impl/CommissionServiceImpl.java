@@ -4,22 +4,32 @@ import com.secondlife.secondlife.dto.request.CommissionRuleRequest;
 import com.secondlife.secondlife.dto.response.CommissionAuditResponse;
 import com.secondlife.secondlife.dto.response.CommissionRuleResponse;
 import com.secondlife.secondlife.dto.response.OrderCommissionResponse;
-import com.secondlife.secondlife.entity.*;
+import com.secondlife.secondlife.entity.CommissionRule;
+import com.secondlife.secondlife.entity.CommissionRuleAudit;
+import com.secondlife.secondlife.entity.Order;
+import com.secondlife.secondlife.entity.OrderCommissionSnapshot;
 import com.secondlife.secondlife.enums.CommissionRuleType;
-import com.secondlife.secondlife.exception.*;
+import com.secondlife.secondlife.exception.BadRequestException;
+import com.secondlife.secondlife.exception.ConflictException;
+import com.secondlife.secondlife.exception.NotFoundException;
 import com.secondlife.secondlife.mapper.CommissionMapper;
-import com.secondlife.secondlife.repository.*;
+import com.secondlife.secondlife.repository.CommissionRuleAuditRepository;
+import com.secondlife.secondlife.repository.CommissionRuleRepository;
+import com.secondlife.secondlife.repository.OrderCommissionSnapshotRepository;
 import com.secondlife.secondlife.service.CommissionCalculator;
 import com.secondlife.secondlife.service.CommissionService;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.*;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigDecimal;
 import java.time.Instant;
-import java.util.*;
+import java.util.Optional;
+import java.util.UUID;
 
 @Service
 public class CommissionServiceImpl implements CommissionService {
@@ -51,6 +61,10 @@ public class CommissionServiceImpl implements CommissionService {
     }
     @Override @Transactional(readOnly = true)
     public CommissionRuleResponse get(UUID id) { return commissionMapper.toRuleResponse(defaultRule(id)); }
+    @Override @Transactional(readOnly = true)
+    public Optional<CommissionRuleResponse> findActiveDefaultRule() {
+        return activeDefaultRule().map(commissionMapper::toRuleResponse);
+    }
     @Override @Transactional
     public CommissionRuleResponse create(UUID actorId, CommissionRuleRequest request) {
         rules.lockPolicy(); validate(request, null);
@@ -78,7 +92,12 @@ public class CommissionServiceImpl implements CommissionService {
     }
     @Override @Transactional(readOnly = true)
     public Page<CommissionAuditResponse> history(UUID id, Pageable pageable) {
-        rule(id); return audits.findByRuleIdOrderByChangedAtDesc(id, pageable).map(commissionMapper::toAuditResponse);
+        rule(id);
+        return audits.findHistory(id, pageable).map(row -> {
+            var audit = row.getAudit();
+            return commissionMapper.toAuditResponse(audit, row.getActorName(),
+                    readAuditSnapshot(audit.getOldValue()), readAuditSnapshot(audit.getNewValue()));
+        });
     }
     @Override @Transactional(propagation = Propagation.MANDATORY)
     public OrderCommissionSnapshot capture(Order order, UUID actorId, String reason) {
@@ -89,7 +108,7 @@ public class CommissionServiceImpl implements CommissionService {
         UUID categoryId = order.getPost().getCategoryId();
         BigDecimal price = order.getFinalPrice();
         if (price == null || price.signum() <= 0) throw new ConflictException("Order price must be positive");
-        var selected = rules.findByTypeAndActiveTrue(CommissionRuleType.DEFAULT)
+        var selected = activeDefaultRule()
                 .orElseThrow(() -> new ConflictException("Default commission policy is not configured"));
         var snapshot = new OrderCommissionSnapshot();
         snapshot.setOrderId(order.getId()); snapshot.setRuleId(selected.getId()); snapshot.setRuleRevision(selected.getRevision());
@@ -108,6 +127,9 @@ public class CommissionServiceImpl implements CommissionService {
     @Override public OrderCommissionResponse describe(OrderCommissionSnapshot s) {
         var amounts = calculator.calculate(s.getCommissionBase(), s.getRate(), s.getMinCommission(), s.getMaxCommission());
         return commissionMapper.toOrderResponse(s, amounts.rawCommission(), amounts.platformCommission(), amounts.sellerPayout());
+    }
+    private Optional<CommissionRule> activeDefaultRule() {
+        return rules.findByTypeAndActiveTrue(CommissionRuleType.DEFAULT);
     }
     private CommissionRule rule(UUID id) { return rules.findById(id).orElseThrow(() -> new NotFoundException("Commission rule not found")); }
     private CommissionRule defaultRule(UUID id) {
@@ -128,6 +150,14 @@ public class CommissionServiceImpl implements CommissionService {
         if (!r.active()) return;
         rules.findByTypeAndActiveTrue(CommissionRuleType.DEFAULT).filter(other -> !other.getId().equals(excludedId))
                 .ifPresent(other -> { throw new ConflictException("An active default commission policy already exists"); });
+    }
+    private CommissionAuditResponse.Snapshot readAuditSnapshot(String storedValue) {
+        if (storedValue == null || storedValue.isBlank()) return null;
+        try {
+            return mapper.readValue(storedValue, CommissionAuditResponse.Snapshot.class);
+        } catch (JacksonException ignored) {
+            return null;
+        }
     }
     private String json(CommissionRule rule) { return mapper.writeValueAsString(commissionMapper.toRuleResponse(rule)); }
     private void audit(CommissionRule rule, UUID actor, String action, String old, String reason) {

@@ -1,6 +1,9 @@
 package com.secondlife.secondlife.dto.request;
 
-import jakarta.validation.constraints.*;
+import jakarta.validation.constraints.DecimalMin;
+import jakarta.validation.constraints.Digits;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
 import java.math.BigDecimal;
 
 /** PUT replaces the editable product details; uploaded image/category remain attached. */

@@ -1,24 +1,100 @@
 package com.secondlife.secondlife.mapper;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.secondlife.secondlife.config.MapStructConfiguration;
+import com.secondlife.secondlife.dto.request.ShippingAddress;
 import com.secondlife.secondlife.dto.response.InspectionOrderResponse;
 import com.secondlife.secondlife.entity.InspectionOrder;
 import com.secondlife.secondlife.entity.User;
+import com.secondlife.secondlife.repository.ShippingPickupAddressRepository;
+
 import org.mapstruct.Mapper;
 import org.mapstruct.Mapping;
 import org.mapstruct.Named;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
+import org.springframework.util.StringUtils;
+
+import java.math.BigDecimal;
 
 @Component
 public class InspectionOrderMapper {
     private final Delegate delegate;
+    private final ShippingPickupAddressRepository shippingPickupAddressRepository;
+    private final ObjectMapper objectMapper;
 
     public InspectionOrderMapper(Delegate delegate) {
+        this(delegate, null, null);
+    }
+
+    @Autowired
+    public InspectionOrderMapper(Delegate delegate,
+                                 @Autowired(required = false) ShippingPickupAddressRepository shippingPickupAddressRepository,
+                                 @Autowired(required = false) ObjectMapper objectMapper) {
         this.delegate = delegate;
+        this.shippingPickupAddressRepository = shippingPickupAddressRepository;
+        this.objectMapper = objectMapper;
     }
 
     public InspectionOrderResponse toResponse(InspectionOrder order) {
-        return delegate.toResponse(order);
+        return toResponse(order, null);
+    }
+
+    public InspectionOrderResponse toResponse(InspectionOrder order, BigDecimal centerPayoutAmount) {
+        return toResponse(order, null, null, null, centerPayoutAmount);
+    }
+
+    public InspectionOrderResponse toResponse(InspectionOrder order, ShippingAddress sellerContact,
+                                              ShippingAddress buyerContact, ShippingAddress centerContact,
+                                              BigDecimal centerPayoutAmount) {
+        if (order != null) {
+            if ((sellerContact == null || !StringUtils.hasText(sellerContact.address()))
+                    && shippingPickupAddressRepository != null && objectMapper != null) {
+                User seller = order.getSeller() != null ? order.getSeller() : (order.getPost() != null ? order.getPost().getUser() : null);
+                if (seller != null && seller.getId() != null) {
+                    try {
+                        var pickupRow = shippingPickupAddressRepository.findById(seller.getId()).orElse(null);
+                        if (pickupRow != null && StringUtils.hasText(pickupRow.getAddressJson())) {
+                            var parsed = objectMapper.readValue(pickupRow.getAddressJson(), ShippingAddress.class);
+                            if (parsed != null && StringUtils.hasText(parsed.address())) {
+                                var profile = seller.getProfile();
+                                String name = StringUtils.hasText(parsed.name())
+                                        ? parsed.name() : (profile != null && StringUtils.hasText(profile.getFullName()) ? profile.getFullName() : "Gian Hàng");
+                                String phone = StringUtils.hasText(parsed.phone())
+                                        ? parsed.phone() : (profile != null && StringUtils.hasText(profile.getPhone()) ? profile.getPhone() : null);
+                                sellerContact = new ShippingAddress(name, phone, parsed.address(), parsed.latitude(), parsed.longitude());
+                            }
+                        }
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+
+            if ((buyerContact == null || !StringUtils.hasText(buyerContact.address()))
+                    && objectMapper != null) {
+                String rawBuyerDelivery = StringUtils.hasText(order.getBuyerDeliveryAddressJson())
+                        ? order.getBuyerDeliveryAddressJson()
+                        : (order.getOrder() != null && StringUtils.hasText(order.getOrder().getDeliveryAddress())
+                                ? order.getOrder().getDeliveryAddress()
+                                : null);
+                if (StringUtils.hasText(rawBuyerDelivery)) {
+                    try {
+                        var parsed = objectMapper.readValue(rawBuyerDelivery, ShippingAddress.class);
+                        if (parsed != null && StringUtils.hasText(parsed.address())) {
+                            var profile = order.getBuyer() != null ? order.getBuyer().getProfile() : null;
+                            String name = StringUtils.hasText(parsed.name())
+                                    ? parsed.name() : (profile != null && StringUtils.hasText(profile.getFullName()) ? profile.getFullName() : null);
+                            String phone = StringUtils.hasText(parsed.phone())
+                                    ? parsed.phone() : (profile != null && StringUtils.hasText(profile.getPhone()) ? profile.getPhone() : null);
+                            buyerContact = new ShippingAddress(name, phone, parsed.address(), parsed.latitude(), parsed.longitude());
+                        }
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+        }
+
+        return delegate.toResponse(order, sellerContact, buyerContact, centerContact, centerPayoutAmount);
     }
 
     protected String partyName(User user) {
@@ -37,31 +113,51 @@ public class InspectionOrderMapper {
 
     @Mapper(config = MapStructConfiguration.class)
     public interface Delegate {
-        @Mapping(target = "buyerId", source = "buyer.id")
-        @Mapping(target = "buyerName", expression = "java(partyName(order.getBuyer()))")
-        @Mapping(target = "buyerEmail", source = "buyer.email")
-        @Mapping(target = "sellerId", source = "seller.id")
-        @Mapping(target = "sellerName", expression = "java(partyName(order.getSeller()))")
-        @Mapping(target = "sellerEmail", source = "seller.email")
-        @Mapping(target = "inspectorId", source = "inspector.id")
+        @Mapping(target = "buyerId", source = "order.buyer.id")
+        @Mapping(target = "buyerName", expression = "java(contactName(buyerContact, order.getBuyer()))")
+        @Mapping(target = "buyerEmail", source = "order.buyer.email")
+        @Mapping(target = "buyerPhone", source = "buyerContact.phone")
+        @Mapping(target = "buyerAddress", source = "buyerContact.address")
+        @Mapping(target = "buyerDeliveryAddress", ignore = true)
+        @Mapping(target = "sellerId", source = "order.seller.id")
+        @Mapping(target = "sellerName", expression = "java(contactName(sellerContact, order.getSeller()))")
+        @Mapping(target = "sellerEmail", source = "order.seller.email")
+        @Mapping(target = "sellerPhone", source = "sellerContact.phone")
+        @Mapping(target = "sellerAddress", source = "sellerContact.address")
+        @Mapping(target = "inspectorId", source = "order.inspector.id")
+        @Mapping(target = "inspectionCenterId", source = "order.inspectionCenter.id")
+        @Mapping(target = "inspectionCenterName", source = "centerContact.name")
+        @Mapping(target = "inspectionCenterAddress", source = "centerContact.address")
+        @Mapping(target = "inspectionCenterPhone", source = "centerContact.phone")
+        @Mapping(target = "checklistTemplateId", source = "order.checklistTemplate.id")
+        @Mapping(target = "feeProposalId", source = "order.feeProposal.id")
         @Mapping(target = "inspectorName", expression = "java(inspectorName(order.getInspector()))")
-        @Mapping(target = "postId", source = "post.id")
-        @Mapping(target = "postTitle", source = "post.title")
-        @Mapping(target = "postImageUrls", source = "post.imageUrls")
-        @Mapping(target = "postPrice", source = "post.price")
-        @Mapping(target = "linkedOrderId", source = "order.id")
-        @Mapping(target = "negotiationId", source = "negotiation.id")
+        @Mapping(target = "postId", source = "order.post.id")
+        @Mapping(target = "postTitle", source = "order.post.title")
+        @Mapping(target = "postImageUrls", source = "order.post.imageUrls")
+        @Mapping(target = "postPrice", source = "order.post.price")
+        @Mapping(target = "buyerFeePercent", expression = "java(order.resolveBuyerFeePercent())")
+        @Mapping(target = "linkedOrderId", source = "order.order.id")
+        @Mapping(target = "negotiationId", source = "order.negotiation.id")
         @Mapping(target = "inspectionScope", expression = "java(order.getInspectionScope() != null ? order.getInspectionScope().name() : null)")
         @Mapping(target = "appealStatus", expression = "java(order.getAppealStatus() != null ? order.getAppealStatus().name() : null)")
         @Mapping(target = "initialDepositPaid", expression = "java(resolveInitialDepositPaid(order))")
         @Mapping(target = "finalPaymentRequired", expression = "java(resolveFinalPaymentRequired(order))")
         @Mapping(target = "videoCleanedMessage", expression = "java(cleanedMessage(order.getVideoCleanupStatus()))")
-        InspectionOrderResponse toResponse(InspectionOrder order);
+        @Mapping(target = "centerPayoutAmount", source = "centerPayoutAmount")
+        InspectionOrderResponse toResponse(InspectionOrder order, ShippingAddress sellerContact,
+                                           ShippingAddress buyerContact, ShippingAddress centerContact,
+                                           BigDecimal centerPayoutAmount);
 
-        default java.math.BigDecimal resolveInitialDepositPaid(InspectionOrder order) {
-            if (order == null) return java.math.BigDecimal.ZERO;
-            java.math.BigDecimal feeShare = order.getBuyerFeeShare() != null ? order.getBuyerFeeShare() : java.math.BigDecimal.ZERO;
-            java.math.BigDecimal commitment = order.getBuyerCommitmentDeposit() != null ? order.getBuyerCommitmentDeposit() : java.math.BigDecimal.ZERO;
+        default String contactName(ShippingAddress contact, User user) {
+            return contact != null && contact.name() != null && !contact.name().isBlank()
+                    ? contact.name() : partyName(user);
+        }
+
+        default BigDecimal resolveInitialDepositPaid(InspectionOrder order) {
+            if (order == null) return BigDecimal.ZERO;
+            BigDecimal feeShare = order.getBuyerFeeShare() != null ? order.getBuyerFeeShare() : BigDecimal.ZERO;
+            BigDecimal commitment = order.getBuyerCommitmentDeposit() != null ? order.getBuyerCommitmentDeposit() : BigDecimal.ZERO;
             return feeShare.add(commitment);
         }
 
