@@ -776,7 +776,7 @@ public class InspectionServiceImpl implements InspectionService {
         newOrder.setShippingFee(quote.getFee());
         newOrder.setDeliveryAddress(quote.getDeliveryAddress());
 
-        paidOrderService.complete(newOrder, true);
+        paidOrderService.complete(newOrder, true, false);
 
         // Auto-mark seller confirmed since seller consented to inspection and goods are
         // verified
