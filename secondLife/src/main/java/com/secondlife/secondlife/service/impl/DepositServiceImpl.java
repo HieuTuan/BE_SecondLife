@@ -1,5 +1,6 @@
 package com.secondlife.secondlife.service.impl;
 
+import com.secondlife.secondlife.common.FinanceFormatUtils;
 import com.secondlife.secondlife.dto.request.DepositCreateRequestDTO;
 import com.secondlife.secondlife.dto.request.SePayWebhookDTO;
 import com.secondlife.secondlife.dto.response.DepositResponseDTO;
@@ -22,19 +23,12 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.security.SecureRandom;
-import java.time.Instant;
-import java.time.LocalDateTime;
-import java.time.ZoneId;
-import java.time.format.DateTimeFormatter;
 import java.util.UUID;
 
 @Service
 @RequiredArgsConstructor
 @Slf4j
 public class DepositServiceImpl implements DepositService {
-
-    private static final DateTimeFormatter SEPAY_DATE_FORMAT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
-    private static final ZoneId VN_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
 
     private final DepositRequestRepository depositRequestRepository;
     private final UserRepository userRepository;
@@ -109,7 +103,7 @@ public class DepositServiceImpl implements DepositService {
                 webhookDTO.transferAmount(),
                 webhookDTO.accountNumber(),
                 webhookDTO.referenceCode(),
-                parseSepayOccurredAt(webhookDTO.transactionDate()),
+                FinanceFormatUtils.parseSepayOccurredAt(webhookDTO.transactionDate()),
                 request.getId(),
                 null,
                 user != null ? user.getId() : null,
@@ -121,22 +115,6 @@ public class DepositServiceImpl implements DepositService {
         request.setWalletCreditedAmount(request.getWalletCreditedAmount().add(webhookDTO.transferAmount()));
         request.setStatus(DepositStatus.COMPLETED);request.setSepayTransactionId(webhookDTO.id());
         depositRequestRepository.save(request);
-    }
-
-    private Instant parseSepayOccurredAt(String transactionDate) {
-        if (transactionDate == null || transactionDate.isBlank()) {
-            return Instant.now();
-        }
-        String trimmed = transactionDate.trim();
-        try {
-            return Instant.parse(trimmed);
-        } catch (Exception ignored) {
-            try {
-                return LocalDateTime.parse(trimmed, SEPAY_DATE_FORMAT).atZone(VN_ZONE).toInstant();
-            } catch (Exception ignoredAgain) {
-                return Instant.now();
-            }
-        }
     }
 
     private String resolveUserDisplayName(User user) {

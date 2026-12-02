@@ -1,5 +1,6 @@
 package com.secondlife.secondlife.service.impl;
 
+import com.secondlife.secondlife.common.FinanceFormatUtils;
 import com.secondlife.secondlife.dto.response.CategoryCommissionBreakdownResponse;
 import com.secondlife.secondlife.dto.response.DailyRevenuePointResponse;
 import com.secondlife.secondlife.dto.response.OrderCommissionItemResponse;
@@ -55,7 +56,7 @@ import java.util.UUID;
 @RequiredArgsConstructor
 public class AdminRevenueCommissionServiceImpl implements AdminRevenueCommissionService {
 
-    private static final BigDecimal ZERO = BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP);
+    private static final BigDecimal ZERO = FinanceFormatUtils.ZERO;
     private static final Instant MAX_INSTANT = Instant.parse("9999-12-31T23:59:59Z");
     private static final ZoneId VN_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
     private static final DateTimeFormatter DAY_FORMAT = DateTimeFormatter.ISO_LOCAL_DATE.withZone(VN_ZONE);
@@ -95,15 +96,15 @@ public class AdminRevenueCommissionServiceImpl implements AdminRevenueCommission
         Map<UUID, SellerAccumulator> sellerMap = new HashMap<>();
 
         for (OrderSettlement settlement : settlements) {
-            BigDecimal commission = scaleMoney(settlement.getPlatformCommission());
-            BigDecimal base = scaleMoney(settlement.getCommissionBase());
-            BigDecimal sellerPayout = scaleMoney(settlement.getSellerPayout());
-            totalOrderCommission = scaleMoney(totalOrderCommission.add(commission));
-            totalSettledGmv = scaleMoney(totalSettledGmv.add(base));
+            BigDecimal commission = FinanceFormatUtils.scaleMoney(settlement.getPlatformCommission());
+            BigDecimal base = FinanceFormatUtils.scaleMoney(settlement.getCommissionBase());
+            BigDecimal sellerPayout = FinanceFormatUtils.scaleMoney(settlement.getSellerPayout());
+            totalOrderCommission = FinanceFormatUtils.scaleMoney(totalOrderCommission.add(commission));
+            totalSettledGmv = FinanceFormatUtils.scaleMoney(totalSettledGmv.add(base));
 
             String dayKey = DAY_FORMAT.format(settlement.getSettledAt());
             DailyAccumulator dayAcc = dailyMap.computeIfAbsent(dayKey, k -> new DailyAccumulator());
-            dayAcc.orderCommission = scaleMoney(dayAcc.orderCommission.add(commission));
+            dayAcc.orderCommission = FinanceFormatUtils.scaleMoney(dayAcc.orderCommission.add(commission));
             dayAcc.settledOrderCount++;
 
             UUID categoryId = resolveCategoryId(settlement, lookup);
@@ -113,48 +114,48 @@ public class AdminRevenueCommissionServiceImpl implements AdminRevenueCommission
             CategoryAccumulator catAcc = categoryMap.computeIfAbsent(
                     categoryId, k -> new CategoryAccumulator(categoryId, categoryName));
             catAcc.orderCount++;
-            catAcc.totalGmv = scaleMoney(catAcc.totalGmv.add(base));
-            catAcc.totalCommission = scaleMoney(catAcc.totalCommission.add(commission));
+            catAcc.totalGmv = FinanceFormatUtils.scaleMoney(catAcc.totalGmv.add(base));
+            catAcc.totalCommission = FinanceFormatUtils.scaleMoney(catAcc.totalCommission.add(commission));
 
             UUID sellerId = settlement.getSellerId();
             User seller = lookup.users().get(sellerId);
             SellerAccumulator sellerAcc = sellerMap.computeIfAbsent(
                     sellerId, k -> new SellerAccumulator(sellerId, resolveDisplayName(seller), seller != null ? seller.getEmail() : null));
             sellerAcc.orderCount++;
-            sellerAcc.totalGmv = scaleMoney(sellerAcc.totalGmv.add(base));
-            sellerAcc.totalCommission = scaleMoney(sellerAcc.totalCommission.add(commission));
-            sellerAcc.totalSellerPayout = scaleMoney(sellerAcc.totalSellerPayout.add(sellerPayout));
+            sellerAcc.totalGmv = FinanceFormatUtils.scaleMoney(sellerAcc.totalGmv.add(base));
+            sellerAcc.totalCommission = FinanceFormatUtils.scaleMoney(sellerAcc.totalCommission.add(commission));
+            sellerAcc.totalSellerPayout = FinanceFormatUtils.scaleMoney(sellerAcc.totalSellerPayout.add(sellerPayout));
         }
 
         BigDecimal totalInspectionRetainedFee = ZERO;
         for (SystemWalletTransaction tx : inspectionRevenues) {
-            BigDecimal rev = scaleMoney(tx.getRevenueDelta());
-            totalInspectionRetainedFee = scaleMoney(totalInspectionRetainedFee.add(rev));
+            BigDecimal rev = FinanceFormatUtils.scaleMoney(tx.getRevenueDelta());
+            totalInspectionRetainedFee = FinanceFormatUtils.scaleMoney(totalInspectionRetainedFee.add(rev));
             String dayKey = DAY_FORMAT.format(tx.getCreatedAt());
             DailyAccumulator dayAcc = dailyMap.computeIfAbsent(dayKey, k -> new DailyAccumulator());
-            dayAcc.inspectionRetainedFee = scaleMoney(dayAcc.inspectionRetainedFee.add(rev));
+            dayAcc.inspectionRetainedFee = FinanceFormatUtils.scaleMoney(dayAcc.inspectionRetainedFee.add(rev));
         }
 
         BigDecimal totalPackageRevenue = ZERO;
         for (TopupPackagePurchase purchase : packagePurchases) {
-            BigDecimal price = scaleMoney(purchase.getPrice());
-            totalPackageRevenue = scaleMoney(totalPackageRevenue.add(price));
+            BigDecimal price = FinanceFormatUtils.scaleMoney(purchase.getPrice());
+            totalPackageRevenue = FinanceFormatUtils.scaleMoney(totalPackageRevenue.add(price));
             String dayKey = DAY_FORMAT.format(purchase.getCreatedAt());
             DailyAccumulator dayAcc = dailyMap.computeIfAbsent(dayKey, k -> new DailyAccumulator());
-            dayAcc.packageRevenue = scaleMoney(dayAcc.packageRevenue.add(price));
+            dayAcc.packageRevenue = FinanceFormatUtils.scaleMoney(dayAcc.packageRevenue.add(price));
         }
 
         BigDecimal totalCreditPurchaseRevenue = ZERO;
         for (CreditPurchase purchase : creditPurchases) {
-            BigDecimal fee = scaleMoney(purchase.getFinalFee());
-            totalCreditPurchaseRevenue = scaleMoney(totalCreditPurchaseRevenue.add(fee));
+            BigDecimal fee = FinanceFormatUtils.scaleMoney(purchase.getFinalFee());
+            totalCreditPurchaseRevenue = FinanceFormatUtils.scaleMoney(totalCreditPurchaseRevenue.add(fee));
             Instant ts = purchase.getPaidAt() != null ? purchase.getPaidAt() : purchase.getCreatedAt();
             String dayKey = DAY_FORMAT.format(ts);
             DailyAccumulator dayAcc = dailyMap.computeIfAbsent(dayKey, k -> new DailyAccumulator());
-            dayAcc.creditPurchaseRevenue = scaleMoney(dayAcc.creditPurchaseRevenue.add(fee));
+            dayAcc.creditPurchaseRevenue = FinanceFormatUtils.scaleMoney(dayAcc.creditPurchaseRevenue.add(fee));
         }
 
-        BigDecimal totalPlatformRevenue = scaleMoney(
+        BigDecimal totalPlatformRevenue = FinanceFormatUtils.scaleMoney(
                 totalOrderCommission
                         .add(totalInspectionRetainedFee)
                         .add(totalPackageRevenue)
@@ -168,7 +169,7 @@ public class AdminRevenueCommissionServiceImpl implements AdminRevenueCommission
         List<DailyRevenuePointResponse> dailyTrend = dailyMap.entrySet().stream()
                 .map(entry -> {
                     DailyAccumulator acc = entry.getValue();
-                    BigDecimal dayTotal = scaleMoney(
+                    BigDecimal dayTotal = FinanceFormatUtils.scaleMoney(
                             acc.orderCommission
                                     .add(acc.inspectionRetainedFee)
                                     .add(acc.packageRevenue)
@@ -245,7 +246,7 @@ public class AdminRevenueCommissionServiceImpl implements AdminRevenueCommission
         }
 
         Page<OrderSettlement> page = orderSettlementRepository.searchSettledOrders(
-                effectiveFrom, effectiveTo, categoryId, sellerId, ruleId, trimToNull(q), pageable);
+                effectiveFrom, effectiveTo, categoryId, sellerId, ruleId, FinanceFormatUtils.trimToNull(q), pageable);
         if (page.isEmpty()) {
             return Page.empty(pageable);
         }
@@ -273,13 +274,13 @@ public class AdminRevenueCommissionServiceImpl implements AdminRevenueCommission
                     resolveDisplayName(buyer),
                     settlement.getSellerId(),
                     resolveDisplayName(seller),
-                    order != null ? scaleMoney(order.getFinalPrice()) : scaleMoney(settlement.getCommissionBase()),
-                    scaleMoney(settlement.getCommissionBase()),
+                    order != null ? FinanceFormatUtils.scaleMoney(order.getFinalPrice()) : FinanceFormatUtils.scaleMoney(settlement.getCommissionBase()),
+                    FinanceFormatUtils.scaleMoney(settlement.getCommissionBase()),
                     snapshot != null ? snapshot.getRate() : null,
-                    scaleMoney(settlement.getRawCommission()),
-                    scaleMoney(settlement.getPlatformCommission()),
-                    scaleMoney(settlement.getSellerPayout()),
-                    scaleMoney(settlement.getShippingFee()),
+                    FinanceFormatUtils.scaleMoney(settlement.getRawCommission()),
+                    FinanceFormatUtils.scaleMoney(settlement.getPlatformCommission()),
+                    FinanceFormatUtils.scaleMoney(settlement.getSellerPayout()),
+                    FinanceFormatUtils.scaleMoney(settlement.getShippingFee()),
                     snapshot != null ? snapshot.getRuleId() : null,
                     snapshot != null ? snapshot.getRuleName() : null,
                     snapshot != null && snapshot.getRuleType() != null ? snapshot.getRuleType().name() : null,
@@ -301,7 +302,7 @@ public class AdminRevenueCommissionServiceImpl implements AdminRevenueCommission
             throw new BadRequestException("Thời gian bắt đầu không được sau thời gian kết thúc");
         }
 
-        String normalizedType = trimToNull(revenueType);
+        String normalizedType = FinanceFormatUtils.trimToNull(revenueType);
         if ("PACKAGE".equalsIgnoreCase(normalizedType)) {
             Page<TopupPackagePurchase> page = topupPackagePurchaseRepository
                     .findPageInRange(effectiveFrom, effectiveTo, pageable);
@@ -451,7 +452,7 @@ public class AdminRevenueCommissionServiceImpl implements AdminRevenueCommission
                         purchase.getPostCredits(), purchase.getChatCredits(), purchase.getValuationCredits()),
                 purchase.getUserId(),
                 resolveDisplayName(user),
-                scaleMoney(purchase.getPrice()),
+                FinanceFormatUtils.scaleMoney(purchase.getPrice()),
                 purchase.getCurrency(),
                 "PAID",
                 purchase.getCreatedAt()
@@ -467,7 +468,7 @@ public class AdminRevenueCommissionServiceImpl implements AdminRevenueCommission
                         purchase.getListingQuantity(), purchase.getAiChatQuantity(), purchase.getValuationQuantity()),
                 purchase.getUserId(),
                 resolveDisplayName(user),
-                scaleMoney(purchase.getFinalFee()),
+                FinanceFormatUtils.scaleMoney(purchase.getFinalFee()),
                 purchase.getCurrency(),
                 purchase.getStatus().name(),
                 purchase.getPaidAt() != null ? purchase.getPaidAt() : purchase.getCreatedAt()
@@ -483,18 +484,6 @@ public class AdminRevenueCommissionServiceImpl implements AdminRevenueCommission
             return user.getProfile().getFullName().trim();
         }
         return user.getEmail();
-    }
-
-    private static BigDecimal scaleMoney(BigDecimal value) {
-        return value == null ? ZERO : value.setScale(2, RoundingMode.HALF_UP);
-    }
-
-    private static String trimToNull(String raw) {
-        if (raw == null) {
-            return null;
-        }
-        String trimmed = raw.trim();
-        return trimmed.isEmpty() ? null : trimmed;
     }
 
     private static class DailyAccumulator {

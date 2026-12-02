@@ -1,5 +1,6 @@
 package com.secondlife.secondlife.service.impl;
 
+import com.secondlife.secondlife.common.FinanceFormatUtils;
 import com.secondlife.secondlife.dto.request.FundReconciliationUpdateRequest;
 import com.secondlife.secondlife.dto.request.FundSourceStatusUpdateRequest;
 import com.secondlife.secondlife.dto.request.PlatformFundSourceAccountRequest;
@@ -40,6 +41,7 @@ import com.secondlife.secondlife.enums.WalletTransactionType;
 import com.secondlife.secondlife.exception.BadRequestException;
 import com.secondlife.secondlife.exception.ConflictException;
 import com.secondlife.secondlife.exception.NotFoundException;
+import com.secondlife.secondlife.mapper.FundSourceMapper;
 import com.secondlife.secondlife.repository.DepositRequestRepository;
 import com.secondlife.secondlife.repository.FundSourceTransactionHistoryRepository;
 import com.secondlife.secondlife.repository.FundSourceTransactionRepository;
@@ -71,7 +73,6 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
-import java.math.RoundingMode;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
@@ -91,7 +92,7 @@ import java.util.UUID;
 @RequiredArgsConstructor
 public class FundSourceServiceImpl implements FundSourceService {
 
-    private static final BigDecimal ZERO = BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP);
+    private static final BigDecimal ZERO = FinanceFormatUtils.ZERO;
     private static final Instant MAX_INSTANT = Instant.parse("9999-12-31T23:59:59Z");
     private static final DateTimeFormatter CODE_DATE_FORMAT =
             DateTimeFormatter.ofPattern("yyyyMMdd").withZone(ZoneOffset.UTC);
@@ -115,6 +116,7 @@ public class FundSourceServiceImpl implements FundSourceService {
     private final OrderCommissionSnapshotRepository orderCommissionSnapshotRepository;
     private final OrderSettlementRepository orderSettlementRepository;
     private final ReturnShippingFeeRepository returnShippingFeeRepository;
+    private final FundSourceMapper fundSourceMapper;
 
     @Override
     @Transactional(readOnly = true)
@@ -154,7 +156,7 @@ public class FundSourceServiceImpl implements FundSourceService {
         account.setPurpose(request.purpose());
         account.setAllowStaffWithdrawal(request.allowStaffWithdrawal());
         account.setStatus(FundSourceAccountStatus.ACTIVE);
-        account.setNote(trimToNull(request.note()));
+        account.setNote(FinanceFormatUtils.trimToNull(request.note()));
         account.setCreatedBy(adminId);
         account.setUpdatedBy(adminId);
 
@@ -164,12 +166,12 @@ public class FundSourceServiceImpl implements FundSourceService {
                 "Tạo tài khoản nguồn %s (%s - %s), loại=%s, mục đích=%s, cho phép Staff rút tiền=%s",
                 saved.getInternalCode(),
                 saved.getBankCode(),
-                maskAccountNumber(saved.getAccountNumber()),
+                FinanceFormatUtils.maskAccountNumber(saved.getAccountNumber()),
                 saved.getAccountType(),
                 saved.getPurpose(),
                 saved.isAllowStaffWithdrawal()
         );
-        saveAccountAudit(saved.getId(), "CREATE", null, saved.getStatus(), summary, trimToNull(request.reason()), adminId);
+        saveAccountAudit(saved.getId(), "CREATE", null, saved.getStatus(), summary, FinanceFormatUtils.trimToNull(request.reason()), adminId);
 
         return toAccountResponse(saved, AccountMetrics.EMPTY, true);
     }
@@ -182,7 +184,7 @@ public class FundSourceServiceImpl implements FundSourceService {
         PlatformFundSourceAccount account = accountRepository.findById(id)
                 .orElseThrow(() -> new NotFoundException("Không tìm thấy tài khoản nguồn với mã: " + id));
 
-        String reason = trimToNull(request.reason());
+        String reason = FinanceFormatUtils.trimToNull(request.reason());
         if (reason == null || reason.length() < 3) {
             throw new BadRequestException("Vui lòng nhập lý do chỉnh sửa tài khoản nguồn (tối thiểu 3 ký tự)");
         }
@@ -216,8 +218,8 @@ public class FundSourceServiceImpl implements FundSourceService {
         }
         String newAccNum = request.accountNumber().trim();
         if (!Objects.equals(account.getAccountNumber(), newAccNum)) {
-            changes.add("accountNumber: " + maskAccountNumber(account.getAccountNumber())
-                    + " -> " + maskAccountNumber(newAccNum));
+            changes.add("accountNumber: " + FinanceFormatUtils.maskAccountNumber(account.getAccountNumber())
+                    + " -> " + FinanceFormatUtils.maskAccountNumber(newAccNum));
             account.setAccountNumber(newAccNum);
         }
         if (account.getAccountType() != request.accountType()) {
@@ -233,7 +235,7 @@ public class FundSourceServiceImpl implements FundSourceService {
                     + " -> " + request.allowStaffWithdrawal());
             account.setAllowStaffWithdrawal(request.allowStaffWithdrawal());
         }
-        String note = trimToNull(request.note());
+        String note = FinanceFormatUtils.trimToNull(request.note());
         if (!Objects.equals(account.getNote(), note)) {
             changes.add("note updated");
             account.setNote(note);
@@ -264,7 +266,7 @@ public class FundSourceServiceImpl implements FundSourceService {
             throw new BadRequestException("Tài khoản nguồn đã ở trạng thái " + newStatus);
         }
 
-        String reason = trimToNull(request.reason());
+        String reason = FinanceFormatUtils.trimToNull(request.reason());
         if (newStatus == FundSourceAccountStatus.INACTIVE && (reason == null || reason.length() < 3)) {
             throw new BadRequestException("Vui lòng nhập lý do tạm ngưng tài khoản nguồn (tối thiểu 3 ký tự)");
         }
@@ -318,16 +320,7 @@ public class FundSourceServiceImpl implements FundSourceService {
         return accountRepository
                 .findByStatusAndAllowStaffWithdrawalTrueOrderByInternalCodeAsc(FundSourceAccountStatus.ACTIVE)
                 .stream()
-                .map(account -> new StaffFundSourceOptionResponse(
-                        account.getId(),
-                        account.getInternalCode(),
-                        account.getBankCode(),
-                        account.getBankName(),
-                        account.getAccountHolderName(),
-                        maskAccountNumber(account.getAccountNumber()),
-                        account.getAccountType(),
-                        account.getPurpose()
-                ))
+                .map(fundSourceMapper::toStaffOptionResponse)
                 .toList();
     }
 
@@ -348,7 +341,7 @@ public class FundSourceServiceImpl implements FundSourceService {
             return toTransactionResponse(existing.get(), Map.of(), false, List.of());
         }
 
-        String normalizedRef = trimToNull(bankTransactionRef);
+        String normalizedRef = FinanceFormatUtils.trimToNull(bankTransactionRef);
         PlatformFundSourceAccount sourceAccount = null;
 
         if (sourceAccountId != null) {
@@ -387,7 +380,7 @@ public class FundSourceServiceImpl implements FundSourceService {
             tx.setSourceAccountId(sourceAccount.getId());
             tx.setSourceAccountCodeSnapshot(sourceAccount.getInternalCode());
             tx.setSourceBankNameSnapshot(sourceAccount.getBankName());
-            tx.setSourceAccountNumberMasked(maskAccountNumber(sourceAccount.getAccountNumber()));
+            tx.setSourceAccountNumberMasked(FinanceFormatUtils.maskAccountNumber(sourceAccount.getAccountNumber()));
             tx.setSourceAccountHolderSnapshot(sourceAccount.getAccountHolderName());
             tx.setReconciliationStatus(FundReconciliationStatus.PENDING_RECONCILIATION);
         } else {
@@ -403,7 +396,7 @@ public class FundSourceServiceImpl implements FundSourceService {
         tx.setReferenceCode(withdrawal.getRequestCode());
         tx.setWithdrawalId(withdrawal.getId());
         tx.setWalletTransactionId(walletTransactionId);
-        tx.setAmount(scaleMoney(withdrawal.getAmount()));
+        tx.setAmount(FinanceFormatUtils.scaleMoney(withdrawal.getAmount()));
         tx.setCurrency("VND");
         tx.setExternalBankReference(normalizedRef);
         tx.setTransferDescription("Chuyển khoản rút tiền cho lệnh "
@@ -471,7 +464,7 @@ public class FundSourceServiceImpl implements FundSourceService {
         }
 
         Instant effectiveOccurredAt = occurredAt != null ? occurredAt : Instant.now();
-        String normalizedAccount = trimToNull(receivingAccountNumber);
+        String normalizedAccount = FinanceFormatUtils.trimToNull(receivingAccountNumber);
         PlatformFundSourceAccount matchedAccount = normalizedAccount == null
                 ? null
                 : accountRepository.findFirstByAccountNumberAndStatusOrderByCreatedAtAsc(
@@ -484,13 +477,13 @@ public class FundSourceServiceImpl implements FundSourceService {
             tx.setSourceAccountId(matchedAccount.getId());
             tx.setSourceAccountCodeSnapshot(matchedAccount.getInternalCode());
             tx.setSourceBankNameSnapshot(matchedAccount.getBankName());
-            tx.setSourceAccountNumberMasked(maskAccountNumber(matchedAccount.getAccountNumber()));
+            tx.setSourceAccountNumberMasked(FinanceFormatUtils.maskAccountNumber(matchedAccount.getAccountNumber()));
             tx.setSourceAccountHolderSnapshot(matchedAccount.getAccountHolderName());
         } else {
             tx.setSourceAccountId(null);
             tx.setSourceAccountCodeSnapshot("NOT_RECORDED");
             tx.setSourceBankNameSnapshot("SePay / NOT_RECORDED");
-            tx.setSourceAccountNumberMasked(maskAccountNumber(normalizedAccount));
+            tx.setSourceAccountNumberMasked(FinanceFormatUtils.maskAccountNumber(normalizedAccount));
         }
 
         tx.setDirection(FundFlowDirection.INFLOW);
@@ -499,21 +492,21 @@ public class FundSourceServiceImpl implements FundSourceService {
                 : FundSourceTransactionType.USER_DEPOSIT);
         tx.setReferenceType(isOrderPayment ? "ORDER" : "DEPOSIT_REQUEST");
         tx.setReferenceId(isOrderPayment ? orderId : depositRequestId);
-        tx.setReferenceCode(trimToNull(depositCode));
+        tx.setReferenceCode(FinanceFormatUtils.trimToNull(depositCode));
         tx.setSepayTransactionId(sepayTransactionId);
         tx.setDepositRequestId(depositRequestId);
         tx.setOrderId(orderId);
-        tx.setAmount(scaleMoney(amount));
+        tx.setAmount(FinanceFormatUtils.scaleMoney(amount));
         tx.setCurrency("VND");
 
-        String normalizedBankRef = trimToNull(bankReference);
+        String normalizedBankRef = FinanceFormatUtils.trimToNull(bankReference);
         tx.setExternalBankReference(normalizedBankRef != null ? normalizedBankRef : "SEPAY-" + sepayTransactionId);
         tx.setTransferDescription(isOrderPayment
                 ? "Nhận chuyển khoản SePay thanh toán đơn hàng (" + depositCode + ")"
                 : "Nhận chuyển khoản SePay nạp ví (" + depositCode + ")");
         tx.setRelatedUserId(relatedUserId);
-        tx.setRelatedUserName(trimToNull(relatedUserName));
-        tx.setRelatedUserRole(trimToNull(relatedUserRole));
+        tx.setRelatedUserName(FinanceFormatUtils.trimToNull(relatedUserName));
+        tx.setRelatedUserRole(FinanceFormatUtils.trimToNull(relatedUserRole));
         tx.setTransferStatus(FundTransferStatus.RECORDED);
         tx.setTransactionStatus(FundTransactionStatus.RECORDED);
         tx.setReconciliationStatus(FundReconciliationStatus.PENDING_RECONCILIATION);
@@ -596,7 +589,7 @@ public class FundSourceServiceImpl implements FundSourceService {
             throw new BadRequestException("Tài khoản nguồn này chỉ dùng để nhận tiền, không thể chi trả Lalamove");
         }
 
-        String normalizedRef = trimToNull(externalBankReference);
+        String normalizedRef = FinanceFormatUtils.trimToNull(externalBankReference);
         if (normalizedRef != null && transactionRepository
                 .existsBySourceAccountIdAndExternalBankReferenceIgnoreCaseAndTransactionStatusNot(
                         sourceAccount.getId(), normalizedRef, FundTransactionStatus.CANCELLED)) {
@@ -612,25 +605,25 @@ public class FundSourceServiceImpl implements FundSourceService {
         tx.setSourceAccountId(sourceAccount.getId());
         tx.setSourceAccountCodeSnapshot(sourceAccount.getInternalCode());
         tx.setSourceBankNameSnapshot(sourceAccount.getBankName());
-        tx.setSourceAccountNumberMasked(maskAccountNumber(sourceAccount.getAccountNumber()));
+        tx.setSourceAccountNumberMasked(FinanceFormatUtils.maskAccountNumber(sourceAccount.getAccountNumber()));
         tx.setSourceAccountHolderSnapshot(sourceAccount.getAccountHolderName());
         tx.setDirection(FundFlowDirection.OUTFLOW);
         tx.setTransactionType(transactionType != null ? transactionType : FundSourceTransactionType.LALAMOVE_PAYMENT);
         tx.setReferenceType("LALAMOVE_PAYMENT");
         tx.setReferenceId(lalamovePaymentId);
-        tx.setReferenceCode(trimToNull(paymentCode));
+        tx.setReferenceCode(FinanceFormatUtils.trimToNull(paymentCode));
         tx.setLalamovePaymentId(lalamovePaymentId);
         tx.setShipmentId(shipmentId);
         tx.setOrderId(orderId);
-        tx.setAmount(scaleMoney(amount));
+        tx.setAmount(FinanceFormatUtils.scaleMoney(amount));
         tx.setCurrency("VND");
         tx.setExternalBankReference(normalizedRef);
-        tx.setTransferDescription(trimToNull(description) != null
-                ? trimToNull(description)
+        tx.setTransferDescription(FinanceFormatUtils.trimToNull(description) != null
+                ? FinanceFormatUtils.trimToNull(description)
                 : "Chi trả vận chuyển Lalamove (" + paymentCode + ")");
         tx.setDestinationBankName("LALAMOVE");
         tx.setConfirmedByStaffId(actorId);
-        tx.setEvidenceUrl(trimToNull(evidenceUrl));
+        tx.setEvidenceUrl(FinanceFormatUtils.trimToNull(evidenceUrl));
         tx.setTransferStatus(FundTransferStatus.RECORDED);
         tx.setTransactionStatus(FundTransactionStatus.RECORDED);
         tx.setReconciliationStatus(effectiveReconciliationStatus);
@@ -671,7 +664,7 @@ public class FundSourceServiceImpl implements FundSourceService {
         tx.setTransferStatus(FundTransferStatus.REVERSED);
         transactionRepository.save(tx);
 
-        String effectiveReason = trimToNull(reason);
+        String effectiveReason = FinanceFormatUtils.trimToNull(reason);
         if (effectiveReason == null) {
             effectiveReason = "Hủy chứng từ thanh toán Lalamove";
         }
@@ -702,7 +695,7 @@ public class FundSourceServiceImpl implements FundSourceService {
         tx.setReconciliationStatus(FundReconciliationStatus.UNDER_REVIEW);
         transactionRepository.save(tx);
 
-        String effectiveReason = trimToNull(reason);
+        String effectiveReason = FinanceFormatUtils.trimToNull(reason);
         if (effectiveReason == null) {
             effectiveReason = "Lệnh rút tiền đã hoàn tiền về ví qua xử lý khiếu nại; cần Admin đối chiếu lại sao kê ngân hàng";
         }
@@ -735,7 +728,7 @@ public class FundSourceServiceImpl implements FundSourceService {
         tx.setTransferStatus(FundTransferStatus.REVERSED);
         transactionRepository.save(tx);
 
-        String effectiveReason = trimToNull(reason);
+        String effectiveReason = FinanceFormatUtils.trimToNull(reason);
         if (effectiveReason == null) {
             effectiveReason = "Hủy bút toán chi trả cũ để thực hiện chuyển khoản lại theo kết quả xử lý khiếu nại";
         }
@@ -776,19 +769,19 @@ public class FundSourceServiceImpl implements FundSourceService {
             throw new BadRequestException("Thời gian bắt đầu không được sau thời gian kết thúc");
         }
 
-        BigDecimal sepayDepositInflow = scaleMoney(
+        BigDecimal sepayDepositInflow = FinanceFormatUtils.scaleMoney(
                 sePayTransferReceiptRepository.sumAmountInRange(effectiveFrom, effectiveTo));
-        BigDecimal actualBankInflow = scaleMoney(transactionRepository.sumAmountByDirectionInRange(
+        BigDecimal actualBankInflow = FinanceFormatUtils.scaleMoney(transactionRepository.sumAmountByDirectionInRange(
                 FundFlowDirection.INFLOW, FundTransactionStatus.CANCELLED, FundReconciliationStatus.REVERSED,
                 effectiveFrom, effectiveTo));
-        BigDecimal userDepositInflow = scaleMoney(transactionRepository.sumAmountByDirectionAndTypeInRange(
+        BigDecimal userDepositInflow = FinanceFormatUtils.scaleMoney(transactionRepository.sumAmountByDirectionAndTypeInRange(
                 FundFlowDirection.INFLOW,
                 FundSourceTransactionType.USER_DEPOSIT,
                 FundTransactionStatus.CANCELLED,
                 FundReconciliationStatus.REVERSED,
                 effectiveFrom,
                 effectiveTo));
-        BigDecimal orderBankPaymentInflow = scaleMoney(transactionRepository.sumAmountByDirectionAndTypeInRange(
+        BigDecimal orderBankPaymentInflow = FinanceFormatUtils.scaleMoney(transactionRepository.sumAmountByDirectionAndTypeInRange(
                 FundFlowDirection.INFLOW,
                 FundSourceTransactionType.ORDER_BANK_PAYMENT,
                 FundTransactionStatus.CANCELLED,
@@ -796,35 +789,35 @@ public class FundSourceServiceImpl implements FundSourceService {
                 effectiveFrom,
                 effectiveTo));
 
-        BigDecimal actualBankOutflow = scaleMoney(transactionRepository.sumAmountByDirectionInRange(
+        BigDecimal actualBankOutflow = FinanceFormatUtils.scaleMoney(transactionRepository.sumAmountByDirectionInRange(
                 FundFlowDirection.OUTFLOW, FundTransactionStatus.CANCELLED, FundReconciliationStatus.REVERSED,
                 effectiveFrom, effectiveTo));
-        BigDecimal withdrawalOutflowTotal = scaleMoney(transactionRepository.sumAmountByDirectionAndTypeInRange(
+        BigDecimal withdrawalOutflowTotal = FinanceFormatUtils.scaleMoney(transactionRepository.sumAmountByDirectionAndTypeInRange(
                 FundFlowDirection.OUTFLOW,
                 FundSourceTransactionType.USER_WITHDRAWAL,
                 FundTransactionStatus.CANCELLED,
                 FundReconciliationStatus.REVERSED,
                 effectiveFrom,
                 effectiveTo));
-        BigDecimal lalamoveOutflow = scaleMoney(transactionRepository.sumAmountByTypesInRange(
+        BigDecimal lalamoveOutflow = FinanceFormatUtils.scaleMoney(transactionRepository.sumAmountByTypesInRange(
                 FundFlowDirection.OUTFLOW,
                 List.of(FundSourceTransactionType.LALAMOVE_PAYMENT, FundSourceTransactionType.LALAMOVE_TOPUP),
                 FundTransactionStatus.CANCELLED,
                 FundReconciliationStatus.REVERSED,
                 effectiveFrom,
                 effectiveTo));
-        BigDecimal netBankFlow = scaleMoney(actualBankInflow.subtract(actualBankOutflow));
+        BigDecimal netBankFlow = FinanceFormatUtils.scaleMoney(actualBankInflow.subtract(actualBankOutflow));
 
-        BigDecimal pendingWithdrawalLiability = scaleMoney(walletWithdrawalRepository.sumPendingLiability());
-        BigDecimal userWalletAvailableTotal = scaleMoney(userWalletRepository.sumAvailableBalance());
-        BigDecimal userWalletReservedTotal = scaleMoney(userWalletRepository.sumReservedBalance());
-        BigDecimal totalSellerReturnShippingDebt = scaleMoney(returnShippingFeeRepository.sumAllOutstandingDebt());
-        BigDecimal totalUnfundedExpense = scaleMoney(systemWalletTransactionRepository.sumTotalUnfundedExpense());
+        BigDecimal pendingWithdrawalLiability = FinanceFormatUtils.scaleMoney(walletWithdrawalRepository.sumPendingLiability());
+        BigDecimal userWalletAvailableTotal = FinanceFormatUtils.scaleMoney(userWalletRepository.sumAvailableBalance());
+        BigDecimal userWalletReservedTotal = FinanceFormatUtils.scaleMoney(userWalletRepository.sumReservedBalance());
+        BigDecimal totalSellerReturnShippingDebt = FinanceFormatUtils.scaleMoney(returnShippingFeeRepository.sumAllOutstandingDebt());
+        BigDecimal totalUnfundedExpense = FinanceFormatUtils.scaleMoney(systemWalletTransactionRepository.sumTotalUnfundedExpense());
 
         SystemWallet systemWallet = systemWalletRepository.findById(SystemWallet.MAIN).orElse(null);
-        BigDecimal heldBalance = systemWallet != null ? scaleMoney(systemWallet.getHeldBalance()) : ZERO;
-        BigDecimal shippingBalance = systemWallet != null ? scaleMoney(systemWallet.getShippingBalance()) : ZERO;
-        BigDecimal revenueBalance = systemWallet != null ? scaleMoney(systemWallet.getRevenueBalance()) : ZERO;
+        BigDecimal heldBalance = systemWallet != null ? FinanceFormatUtils.scaleMoney(systemWallet.getHeldBalance()) : ZERO;
+        BigDecimal shippingBalance = systemWallet != null ? FinanceFormatUtils.scaleMoney(systemWallet.getShippingBalance()) : ZERO;
+        BigDecimal revenueBalance = systemWallet != null ? FinanceFormatUtils.scaleMoney(systemWallet.getRevenueBalance()) : ZERO;
 
         long pendingReconciliationCount = transactionRepository.countByReconciliationStatusInRange(
                 FundReconciliationStatus.PENDING_RECONCILIATION, FundTransactionStatus.CANCELLED, effectiveFrom, effectiveTo);
@@ -939,12 +932,12 @@ public class FundSourceServiceImpl implements FundSourceService {
 
         FundReconciliationStatus oldStatus = tx.getReconciliationStatus();
         FundReconciliationStatus newStatus = request.reconciliationStatus();
-        String reason = trimToNull(request.reason());
-        String note = trimToNull(request.note());
+        String reason = FinanceFormatUtils.trimToNull(request.reason());
+        String note = FinanceFormatUtils.trimToNull(request.note());
 
         validateReconciliationTransition(tx, oldStatus, newStatus, reason);
 
-        String updatedBankRef = trimToNull(request.externalBankReference());
+        String updatedBankRef = FinanceFormatUtils.trimToNull(request.externalBankReference());
         if (updatedBankRef != null && !updatedBankRef.equalsIgnoreCase(tx.getExternalBankReference())) {
             if (tx.getSourceAccountId() != null && transactionRepository
                     .existsBySourceAccountIdAndExternalBankReferenceIgnoreCaseAndTransactionStatusNotAndIdNot(
@@ -1023,18 +1016,61 @@ public class FundSourceServiceImpl implements FundSourceService {
         Order order = orderRepository.findById(orderId)
                 .orElseThrow(() -> new NotFoundException("Không tìm thấy đơn hàng với mã: " + orderId));
 
-        List<FinancialTraceEventResponse> events = new ArrayList<>();
-        Set<UUID> actorIds = new HashSet<>();
-        if (order.getBuyer() != null) actorIds.add(order.getBuyer().getId());
-        if (order.getSeller() != null) actorIds.add(order.getSeller().getId());
-
         DepositRequest depositRequest = depositRequestRepository.findByOrderId(orderId).orElse(null);
         List<FundSourceTransaction> orderFundTxs = transactionRepository.findByOrderIdOrderByOccurredAtAsc(orderId);
+        List<WalletTransaction> walletTxs = loadOrderWalletTransactions(orderId, depositRequest, orderFundTxs);
+        List<SystemWalletTransaction> sysTxs = systemWalletTransactionRepository.findByOrderIdOrderByCreatedAtAsc(orderId);
+        List<Shipment> shipments = shipmentRepository.findByOrderIdOrderByCreatedAtAsc(orderId);
+        OrderCommissionSnapshot commissionSnapshot = orderCommissionSnapshotRepository.findByOrderId(orderId).orElse(null);
+        OrderSettlement settlement = orderSettlementRepository.findByOrderId(orderId).orElse(null);
+
+        List<UUID> shipmentIds = shipments.stream().map(Shipment::getId).toList();
+        List<LalamovePaymentAllocation> allocations = shipmentIds.isEmpty()
+                ? List.of()
+                : lalamovePaymentAllocationRepository.findByShipmentIdInOrderByCreatedAtAsc(shipmentIds);
+        Map<UUID, LalamovePayment> lalamovePaymentsById = loadLalamovePaymentsByAllocation(allocations);
+        Map<UUID, String> userNames = resolveUserNames(
+                collectOrderTraceActorIds(order, orderFundTxs, walletTxs, lalamovePaymentsById));
+
+        List<FinancialTraceEventResponse> events = new ArrayList<>();
+        Set<UUID> seenFundTxIds = new HashSet<>();
+        OrderTraceTotals totals = new OrderTraceTotals();
+
+        appendOrderBankPaymentEvents(events, order, depositRequest, userNames);
+        appendOrderFundSourceEvents(events, orderFundTxs, userNames, seenFundTxIds, totals);
+        appendOrderWalletEvents(events, walletTxs, userNames);
+        appendOrderSystemLedgerEvents(events, order, sysTxs);
+        appendOrderLalamoveEvents(events, shipments, allocations, lalamovePaymentsById, userNames, seenFundTxIds, totals);
+        appendOrderRevenueEvents(events, order, commissionSnapshot, settlement, userNames, totals);
+
+        List<FinancialTraceEventResponse> sorted = sequenceTraceEvents(events);
+        return new TransactionFlowTraceResponse(
+                "ORDER",
+                rootTransactionId,
+                rootTransactionCode,
+                order.getId(),
+                null,
+                depositRequest != null ? depositRequest.getId() : null,
+                shipments.size() == 1 ? shipments.get(0).getId() : null,
+                null,
+                totals.inflow,
+                totals.outflow,
+                totals.platformRevenue,
+                null,
+                sorted
+        );
+    }
+
+    private List<WalletTransaction> loadOrderWalletTransactions(UUID orderId,
+                                                                DepositRequest depositRequest,
+                                                                List<FundSourceTransaction> orderFundTxs) {
         List<WalletTransaction> walletTxs = new ArrayList<>(walletTransactionRepository
                 .findByReferenceTypeAndReferenceIdOrderByCreatedAtAsc(WalletTransactionReferenceType.ORDER, orderId));
         Set<UUID> seenWalletTxIds = new HashSet<>();
         for (WalletTransaction wtx : walletTxs) {
-            if (wtx.getId() != null) seenWalletTxIds.add(wtx.getId());
+            if (wtx.getId() != null) {
+                seenWalletTxIds.add(wtx.getId());
+            }
         }
         Set<UUID> depositRequestIds = new HashSet<>();
         if (depositRequest != null && depositRequest.getId() != null) {
@@ -1055,20 +1091,10 @@ public class FundSourceServiceImpl implements FundSourceService {
                 }
             }
         }
-        for (WalletTransaction wtx : walletTxs) {
-            if (wtx.getWallet() != null && wtx.getWallet().getUser() != null && wtx.getWallet().getUser().getId() != null) {
-                actorIds.add(wtx.getWallet().getUser().getId());
-            }
-        }
-        List<SystemWalletTransaction> sysTxs = systemWalletTransactionRepository.findByOrderIdOrderByCreatedAtAsc(orderId);
-        List<Shipment> shipments = shipmentRepository.findByOrderIdOrderByCreatedAtAsc(orderId);
-        OrderCommissionSnapshot commissionSnapshot = orderCommissionSnapshotRepository.findByOrderId(orderId).orElse(null);
-        OrderSettlement settlement = orderSettlementRepository.findByOrderId(orderId).orElse(null);
+        return walletTxs;
+    }
 
-        List<UUID> shipmentIds = shipments.stream().map(Shipment::getId).toList();
-        List<LalamovePaymentAllocation> allocations = shipmentIds.isEmpty()
-                ? List.of()
-                : lalamovePaymentAllocationRepository.findByShipmentIdInOrderByCreatedAtAsc(shipmentIds);
+    private Map<UUID, LalamovePayment> loadLalamovePaymentsByAllocation(List<LalamovePaymentAllocation> allocations) {
         Set<UUID> lalamovePaymentIds = new HashSet<>();
         for (LalamovePaymentAllocation alloc : allocations) {
             lalamovePaymentIds.add(alloc.getLalamovePaymentId());
@@ -1077,19 +1103,37 @@ public class FundSourceServiceImpl implements FundSourceService {
         if (!lalamovePaymentIds.isEmpty()) {
             for (LalamovePayment lp : lalamovePaymentRepository.findAllById(lalamovePaymentIds)) {
                 lalamovePaymentsById.put(lp.getId(), lp);
-                if (lp.getRecordedBy() != null) actorIds.add(lp.getRecordedBy());
             }
+        }
+        return lalamovePaymentsById;
+    }
+
+    private Set<UUID> collectOrderTraceActorIds(Order order,
+                                                List<FundSourceTransaction> orderFundTxs,
+                                                List<WalletTransaction> walletTxs,
+                                                Map<UUID, LalamovePayment> lalamovePaymentsById) {
+        Set<UUID> actorIds = new HashSet<>();
+        if (order.getBuyer() != null) actorIds.add(order.getBuyer().getId());
+        if (order.getSeller() != null) actorIds.add(order.getSeller().getId());
+        for (WalletTransaction wtx : walletTxs) {
+            if (wtx.getWallet() != null && wtx.getWallet().getUser() != null && wtx.getWallet().getUser().getId() != null) {
+                actorIds.add(wtx.getWallet().getUser().getId());
+            }
+        }
+        for (LalamovePayment lp : lalamovePaymentsById.values()) {
+            if (lp.getRecordedBy() != null) actorIds.add(lp.getRecordedBy());
         }
         for (FundSourceTransaction ftx : orderFundTxs) {
             if (ftx.getConfirmedByStaffId() != null) actorIds.add(ftx.getConfirmedByStaffId());
             if (ftx.getRelatedUserId() != null) actorIds.add(ftx.getRelatedUserId());
         }
+        return actorIds;
+    }
 
-        Map<UUID, String> userNames = resolveUserNames(actorIds);
-        BigDecimal totalInflow = ZERO;
-        BigDecimal totalOutflow = ZERO;
-        BigDecimal platformRevenue = ZERO;
-
+    private void appendOrderBankPaymentEvents(List<FinancialTraceEventResponse> events,
+                                              Order order,
+                                              DepositRequest depositRequest,
+                                              Map<UUID, String> userNames) {
         UUID buyerId = order.getBuyer() != null ? order.getBuyer().getId() : null;
         events.add(new FinancialTraceEventResponse(
                 0,
@@ -1097,9 +1141,9 @@ public class FundSourceServiceImpl implements FundSourceService {
                 FinancialTraceLayer.BUSINESS_EVENT,
                 "ORDER_CREATED",
                 "Khởi tạo đơn hàng",
-                "Đơn hàng phương thức " + order.getPaymentMethod() + ", giá sản phẩm " + scaleMoney(order.getFinalPrice())
-                        + " + phí ship " + scaleMoney(order.getShippingFee()),
-                scaleMoney(order.getFinalPrice().add(order.getShippingFee())),
+                "Đơn hàng phương thức " + order.getPaymentMethod() + ", giá sản phẩm " + FinanceFormatUtils.scaleMoney(order.getFinalPrice())
+                        + " + phí ship " + FinanceFormatUtils.scaleMoney(order.getShippingFee()),
+                FinanceFormatUtils.scaleMoney(order.getFinalPrice().add(order.getShippingFee())),
                 "VND",
                 null,
                 null,
@@ -1122,8 +1166,9 @@ public class FundSourceServiceImpl implements FundSourceService {
                     FinancialTraceLayer.BUSINESS_EVENT,
                     "ORDER_BANK_PAYMENT_REQUEST",
                     "Tạo yêu cầu chuyển khoản đơn hàng (" + depositRequest.getCode() + ")",
-                    "Số tiền yêu cầu: " + scaleMoney(depositRequest.getAmount()) + ", đã nhận: " + scaleMoney(depositRequest.getReceivedAmount()),
-                    scaleMoney(depositRequest.getAmount()),
+                    "Số tiền yêu cầu: " + FinanceFormatUtils.scaleMoney(depositRequest.getAmount())
+                            + ", đã nhận: " + FinanceFormatUtils.scaleMoney(depositRequest.getReceivedAmount()),
+                    FinanceFormatUtils.scaleMoney(depositRequest.getAmount()),
                     "VND",
                     "INFLOW",
                     null,
@@ -1139,8 +1184,13 @@ public class FundSourceServiceImpl implements FundSourceService {
                     null
             ));
         }
+    }
 
-        Set<UUID> seenFundTxIds = new HashSet<>();
+    private void appendOrderFundSourceEvents(List<FinancialTraceEventResponse> events,
+                                             List<FundSourceTransaction> orderFundTxs,
+                                             Map<UUID, String> userNames,
+                                             Set<UUID> seenFundTxIds,
+                                             OrderTraceTotals totals) {
         for (FundSourceTransaction ftx : orderFundTxs) {
             if (ftx.getTransactionStatus() == FundTransactionStatus.CANCELLED
                     || ftx.getReconciliationStatus() == FundReconciliationStatus.REVERSED) {
@@ -1148,13 +1198,17 @@ public class FundSourceServiceImpl implements FundSourceService {
             }
             seenFundTxIds.add(ftx.getId());
             if (ftx.getDirection() == FundFlowDirection.INFLOW) {
-                totalInflow = scaleMoney(totalInflow.add(scaleMoney(ftx.getAmount())));
+                totals.inflow = FinanceFormatUtils.scaleMoney(totals.inflow.add(FinanceFormatUtils.scaleMoney(ftx.getAmount())));
             } else {
-                totalOutflow = scaleMoney(totalOutflow.add(scaleMoney(ftx.getAmount())));
+                totals.outflow = FinanceFormatUtils.scaleMoney(totals.outflow.add(FinanceFormatUtils.scaleMoney(ftx.getAmount())));
             }
             events.add(toFundTxTraceEvent(ftx, userNames));
         }
+    }
 
+    private void appendOrderWalletEvents(List<FinancialTraceEventResponse> events,
+                                         List<WalletTransaction> walletTxs,
+                                         Map<UUID, String> userNames) {
         for (WalletTransaction wtx : walletTxs) {
             UUID walletOwnerId = wtx.getWallet() != null && wtx.getWallet().getUser() != null
                     ? wtx.getWallet().getUser().getId() : null;
@@ -1164,8 +1218,8 @@ public class FundSourceServiceImpl implements FundSourceService {
                     FinancialTraceLayer.INTERNAL_WALLET_MOVEMENT,
                     "WALLET_" + wtx.getType().name(),
                     "Biến động ví nội bộ: " + wtx.getType().name(),
-                    "Số dư trước: " + scaleMoney(wtx.getBalanceBefore()) + " -> sau: " + scaleMoney(wtx.getBalanceAfter()),
-                    scaleMoney(wtx.getAmount()),
+                    "Số dư trước: " + FinanceFormatUtils.scaleMoney(wtx.getBalanceBefore()) + " -> sau: " + FinanceFormatUtils.scaleMoney(wtx.getBalanceAfter()),
+                    FinanceFormatUtils.scaleMoney(wtx.getAmount()),
                     "VND",
                     wtx.getAmount() != null && wtx.getAmount().signum() < 0 ? "OUTFLOW" : "INFLOW",
                     null,
@@ -1181,24 +1235,28 @@ public class FundSourceServiceImpl implements FundSourceService {
                     null
             ));
         }
+    }
 
+    private void appendOrderSystemLedgerEvents(List<FinancialTraceEventResponse> events,
+                                               Order order,
+                                               List<SystemWalletTransaction> sysTxs) {
         for (SystemWalletTransaction stx : sysTxs) {
             boolean hasRevenue = stx.getRevenueDelta() != null && stx.getRevenueDelta().signum() > 0;
             FinancialTraceLayer layer = hasRevenue
                     ? FinancialTraceLayer.REVENUE_RECOGNITION
                     : FinancialTraceLayer.INTERNAL_SYSTEM_LEDGER;
             BigDecimal displayAmount = hasRevenue
-                    ? scaleMoney(stx.getRevenueDelta())
-                    : scaleMoney(stx.getHeldDelta().abs().max(stx.getShippingDelta().abs()));
+                    ? FinanceFormatUtils.scaleMoney(stx.getRevenueDelta())
+                    : FinanceFormatUtils.scaleMoney(stx.getHeldDelta().abs().max(stx.getShippingDelta().abs()));
             events.add(new FinancialTraceEventResponse(
                     0,
                     stx.getCreatedAt(),
                     layer,
                     "SYSTEM_WALLET_" + stx.getType().name(),
                     "Sổ cái ví hệ thống: " + stx.getType().name(),
-                    "Held: " + scaleMoney(stx.getHeldDelta())
-                            + " | Shipping: " + scaleMoney(stx.getShippingDelta())
-                            + " | Revenue: " + scaleMoney(stx.getRevenueDelta()),
+                    "Held: " + FinanceFormatUtils.scaleMoney(stx.getHeldDelta())
+                            + " | Shipping: " + FinanceFormatUtils.scaleMoney(stx.getShippingDelta())
+                            + " | Revenue: " + FinanceFormatUtils.scaleMoney(stx.getRevenueDelta()),
                     displayAmount,
                     "VND",
                     null,
@@ -1215,19 +1273,27 @@ public class FundSourceServiceImpl implements FundSourceService {
                     null
             ));
         }
+    }
 
+    private void appendOrderLalamoveEvents(List<FinancialTraceEventResponse> events,
+                                           List<Shipment> shipments,
+                                           List<LalamovePaymentAllocation> allocations,
+                                           Map<UUID, LalamovePayment> lalamovePaymentsById,
+                                           Map<UUID, String> userNames,
+                                           Set<UUID> seenFundTxIds,
+                                           OrderTraceTotals totals) {
         for (Shipment shipment : shipments) {
             BigDecimal effectiveFee = shipment.getActualFee() != null
-                    ? scaleMoney(shipment.getActualFee())
-                    : scaleMoney(shipment.getQuotedFee());
+                    ? FinanceFormatUtils.scaleMoney(shipment.getActualFee())
+                    : FinanceFormatUtils.scaleMoney(shipment.getQuotedFee());
+            String trackingCode = shipment.getOrderCode() != null ? shipment.getOrderCode() : shipment.getClientOrderCode();
             events.add(new FinancialTraceEventResponse(
                     0,
                     shipment.getCreatedAt(),
                     FinancialTraceLayer.BUSINESS_EVENT,
                     "SHIPMENT_" + shipment.getLeg(),
                     "Vận đơn " + shipment.getProvider() + " (" + shipment.getLeg() + ")",
-                    "Mã vận đơn: " + (shipment.getOrderCode() != null ? shipment.getOrderCode() : shipment.getClientOrderCode())
-                            + " | Trạng thái: " + shipment.getStatus(),
+                    "Mã vận đơn: " + trackingCode + " | Trạng thái: " + shipment.getStatus(),
                     effectiveFee,
                     "VND",
                     "OUTFLOW",
@@ -1235,7 +1301,7 @@ public class FundSourceServiceImpl implements FundSourceService {
                     shipment.getProvider(),
                     "SHIPMENT",
                     shipment.getId(),
-                    shipment.getOrderCode() != null ? shipment.getOrderCode() : shipment.getClientOrderCode(),
+                    trackingCode,
                     null,
                     shipment.getSellerId(),
                     userNames.get(shipment.getSellerId()),
@@ -1243,7 +1309,6 @@ public class FundSourceServiceImpl implements FundSourceService {
                     shipment.getStatus(),
                     shipment.getPodUrl()
             ));
-
             for (FundSourceTransaction shipTx : transactionRepository.findByShipmentIdOrderByOccurredAtAsc(shipment.getId())) {
                 if (shipTx.getTransactionStatus() == FundTransactionStatus.CANCELLED
                         || shipTx.getReconciliationStatus() == FundReconciliationStatus.REVERSED
@@ -1252,50 +1317,67 @@ public class FundSourceServiceImpl implements FundSourceService {
                 }
                 seenFundTxIds.add(shipTx.getId());
                 if (shipTx.getDirection() == FundFlowDirection.OUTFLOW) {
-                    totalOutflow = scaleMoney(totalOutflow.add(scaleMoney(shipTx.getAmount())));
+                    totals.outflow = FinanceFormatUtils.scaleMoney(totals.outflow.add(FinanceFormatUtils.scaleMoney(shipTx.getAmount())));
                 }
                 events.add(toFundTxTraceEvent(shipTx, userNames));
             }
         }
+        appendOrderLalamoveAllocationEvents(events, allocations, lalamovePaymentsById, userNames, seenFundTxIds, totals);
+    }
 
+    private void appendOrderLalamoveAllocationEvents(List<FinancialTraceEventResponse> events,
+                                                     List<LalamovePaymentAllocation> allocations,
+                                                     Map<UUID, LalamovePayment> lalamovePaymentsById,
+                                                     Map<UUID, String> userNames,
+                                                     Set<UUID> seenFundTxIds,
+                                                     OrderTraceTotals totals) {
         for (LalamovePaymentAllocation alloc : allocations) {
             LalamovePayment lp = lalamovePaymentsById.get(alloc.getLalamovePaymentId());
-            if (lp != null
-                    && !"CANCELLED".equalsIgnoreCase(lp.getStatus())
-                    && !"REVERSED".equalsIgnoreCase(lp.getStatus())
-                    && lp.getReconciliationStatus() != FundReconciliationStatus.REVERSED) {
-                if (lp.getFundSourceTransactionId() != null && seenFundTxIds.contains(lp.getFundSourceTransactionId())) {
-                    continue;
-                }
-                if (lp.getFundSourceTransactionId() != null) {
-                    seenFundTxIds.add(lp.getFundSourceTransactionId());
-                }
-                totalOutflow = scaleMoney(totalOutflow.add(scaleMoney(alloc.getAllocatedAmount())));
-                events.add(new FinancialTraceEventResponse(
-                        0,
-                        lp.getPaymentDate(),
-                        FinancialTraceLayer.ACTUAL_BANK_OUTFLOW,
-                        "LALAMOVE_PAYMENT_ALLOCATION",
-                        "Phân bổ chi trả Lalamove (" + lp.getPaymentCode() + ")",
-                        "Mô hình: " + lp.getPaymentModel() + (alloc.getNote() != null ? " | " + alloc.getNote() : ""),
-                        scaleMoney(alloc.getAllocatedAmount()),
-                        lp.getCurrency(),
-                        "OUTFLOW",
-                        formatSourceAccountLabel(lp.getSourceAccountCodeSnapshot(), lp.getSourceBankNameSnapshot(), lp.getSourceAccountNumberMasked()),
-                        "LALAMOVE" + (lp.getProviderAccountLabel() != null ? " (" + lp.getProviderAccountLabel() + ")" : ""),
-                        "LALAMOVE_PAYMENT",
-                        lp.getId(),
-                        lp.getPaymentCode(),
-                        lp.getExternalBankReference(),
-                        lp.getRecordedBy(),
-                        lp.getRecordedBy() == null ? null : userNames.get(lp.getRecordedBy()),
-                        "ADMIN",
-                        lp.getReconciliationStatus().name(),
-                        lp.getEvidenceUrl()
-                ));
+            if (lp == null
+                    || "CANCELLED".equalsIgnoreCase(lp.getStatus())
+                    || "REVERSED".equalsIgnoreCase(lp.getStatus())
+                    || lp.getReconciliationStatus() == FundReconciliationStatus.REVERSED) {
+                continue;
             }
+            if (lp.getFundSourceTransactionId() != null && seenFundTxIds.contains(lp.getFundSourceTransactionId())) {
+                continue;
+            }
+            if (lp.getFundSourceTransactionId() != null) {
+                seenFundTxIds.add(lp.getFundSourceTransactionId());
+            }
+            totals.outflow = FinanceFormatUtils.scaleMoney(totals.outflow.add(FinanceFormatUtils.scaleMoney(alloc.getAllocatedAmount())));
+            events.add(new FinancialTraceEventResponse(
+                    0,
+                    lp.getPaymentDate(),
+                    FinancialTraceLayer.ACTUAL_BANK_OUTFLOW,
+                    "LALAMOVE_PAYMENT_ALLOCATION",
+                    "Phân bổ chi trả Lalamove (" + lp.getPaymentCode() + ")",
+                    "Mô hình: " + lp.getPaymentModel() + (alloc.getNote() != null ? " | " + alloc.getNote() : ""),
+                    FinanceFormatUtils.scaleMoney(alloc.getAllocatedAmount()),
+                    lp.getCurrency(),
+                    "OUTFLOW",
+                    formatSourceAccountLabel(
+                            lp.getSourceAccountCodeSnapshot(), lp.getSourceBankNameSnapshot(), lp.getSourceAccountNumberMasked()),
+                    "LALAMOVE" + (lp.getProviderAccountLabel() != null ? " (" + lp.getProviderAccountLabel() + ")" : ""),
+                    "LALAMOVE_PAYMENT",
+                    lp.getId(),
+                    lp.getPaymentCode(),
+                    lp.getExternalBankReference(),
+                    lp.getRecordedBy(),
+                    lp.getRecordedBy() == null ? null : userNames.get(lp.getRecordedBy()),
+                    "ADMIN",
+                    lp.getReconciliationStatus().name(),
+                    lp.getEvidenceUrl()
+            ));
         }
+    }
 
+    private void appendOrderRevenueEvents(List<FinancialTraceEventResponse> events,
+                                          Order order,
+                                          OrderCommissionSnapshot commissionSnapshot,
+                                          OrderSettlement settlement,
+                                          Map<UUID, String> userNames,
+                                          OrderTraceTotals totals) {
         if (commissionSnapshot != null) {
             events.add(new FinancialTraceEventResponse(
                     0,
@@ -1303,8 +1385,8 @@ public class FundSourceServiceImpl implements FundSourceService {
                     FinancialTraceLayer.REVENUE_RECOGNITION,
                     "COMMISSION_SNAPSHOT",
                     "Chốt quy tắc hoa hồng: " + commissionSnapshot.getRuleName(),
-                    "Tỷ lệ: " + commissionSnapshot.getRate() + " | Cơ sở tính: " + scaleMoney(commissionSnapshot.getCommissionBase()),
-                    scaleMoney(commissionSnapshot.getCommissionBase()),
+                    "Tỷ lệ: " + commissionSnapshot.getRate() + " | Cơ sở tính: " + FinanceFormatUtils.scaleMoney(commissionSnapshot.getCommissionBase()),
+                    FinanceFormatUtils.scaleMoney(commissionSnapshot.getCommissionBase()),
                     commissionSnapshot.getCurrency(),
                     null,
                     null,
@@ -1322,16 +1404,16 @@ public class FundSourceServiceImpl implements FundSourceService {
         }
 
         if (settlement != null) {
-            platformRevenue = scaleMoney(settlement.getPlatformCommission());
+            totals.platformRevenue = FinanceFormatUtils.scaleMoney(settlement.getPlatformCommission());
             events.add(new FinancialTraceEventResponse(
                     0,
                     settlement.getSettledAt(),
                     FinancialTraceLayer.REVENUE_RECOGNITION,
                     "ORDER_SETTLEMENT",
                     "Quyết toán đơn hàng & ghi nhận doanh thu hoa hồng",
-                    "Hoa hồng nền tảng: " + scaleMoney(settlement.getPlatformCommission())
-                            + " | Chi trả người bán (vào ví): " + scaleMoney(settlement.getSellerPayout()),
-                    scaleMoney(settlement.getPlatformCommission()),
+                    "Hoa hồng nền tảng: " + FinanceFormatUtils.scaleMoney(settlement.getPlatformCommission())
+                            + " | Chi trả người bán (vào ví): " + FinanceFormatUtils.scaleMoney(settlement.getSellerPayout()),
+                    FinanceFormatUtils.scaleMoney(settlement.getPlatformCommission()),
                     settlement.getCurrency(),
                     "INFLOW",
                     "SYSTEM_WALLET_HELD",
@@ -1347,23 +1429,6 @@ public class FundSourceServiceImpl implements FundSourceService {
                     null
             ));
         }
-
-        List<FinancialTraceEventResponse> sorted = sequenceTraceEvents(events);
-        return new TransactionFlowTraceResponse(
-                "ORDER",
-                rootTransactionId,
-                rootTransactionCode,
-                order.getId(),
-                null,
-                depositRequest != null ? depositRequest.getId() : null,
-                shipments.size() == 1 ? shipments.get(0).getId() : null,
-                null,
-                totalInflow,
-                totalOutflow,
-                platformRevenue,
-                null,
-                sorted
-        );
     }
 
     private TransactionFlowTraceResponse buildWithdrawalTrace(FundSourceTransaction tx) {
@@ -1393,13 +1458,13 @@ public class FundSourceServiceImpl implements FundSourceService {
                     FinancialTraceLayer.BUSINESS_EVENT,
                     "WITHDRAWAL_REQUESTED",
                     "Người dùng tạo lệnh rút tiền (" + withdrawal.getRequestCode() + ")",
-                    "Tài khoản nhận: " + withdrawal.getBankName() + " - " + maskAccountNumber(withdrawal.getAccountNumber())
+                    "Tài khoản nhận: " + withdrawal.getBankName() + " - " + FinanceFormatUtils.maskAccountNumber(withdrawal.getAccountNumber())
                             + " (" + withdrawal.getAccountHolderName() + ")",
-                    scaleMoney(withdrawal.getAmount()),
+                    FinanceFormatUtils.scaleMoney(withdrawal.getAmount()),
                     "VND",
                     "OUTFLOW",
                     "USER_WALLET",
-                    withdrawal.getBankName() + " " + maskAccountNumber(withdrawal.getAccountNumber()),
+                    withdrawal.getBankName() + " " + FinanceFormatUtils.maskAccountNumber(withdrawal.getAccountNumber()),
                     "WITHDRAWAL",
                     withdrawal.getId(),
                     withdrawal.getRequestCode(),
@@ -1419,7 +1484,7 @@ public class FundSourceServiceImpl implements FundSourceService {
                         "WITHDRAWAL_ACCEPTED",
                         "Nhân viên tiếp nhận lệnh rút tiền",
                         "Staff đã nhận xử lý yêu cầu " + withdrawal.getRequestCode(),
-                        scaleMoney(withdrawal.getAmount()),
+                        FinanceFormatUtils.scaleMoney(withdrawal.getAmount()),
                         "VND",
                         null,
                         null,
@@ -1444,8 +1509,8 @@ public class FundSourceServiceImpl implements FundSourceService {
                     FinancialTraceLayer.INTERNAL_WALLET_MOVEMENT,
                     "WALLET_" + wtx.getType().name(),
                     "Khấu trừ / hoàn trả ví nội bộ (" + wtx.getType().name() + ")",
-                    "Số dư trước: " + scaleMoney(wtx.getBalanceBefore()) + " -> sau: " + scaleMoney(wtx.getBalanceAfter()),
-                    scaleMoney(wtx.getAmount()),
+                    "Số dư trước: " + FinanceFormatUtils.scaleMoney(wtx.getBalanceBefore()) + " -> sau: " + FinanceFormatUtils.scaleMoney(wtx.getBalanceAfter()),
+                    FinanceFormatUtils.scaleMoney(wtx.getAmount()),
                     "VND",
                     wtx.getType() == WalletTransactionType.REFUND ? "INFLOW" : "OUTFLOW",
                     "USER_WALLET",
@@ -1476,7 +1541,7 @@ public class FundSourceServiceImpl implements FundSourceService {
                 null,
                 null,
                 ZERO,
-                scaleMoney(tx.getAmount()),
+                FinanceFormatUtils.scaleMoney(tx.getAmount()),
                 ZERO,
                 "Số dư ví người dùng là số dư gộp (pooled wallet balance) từ nhiều nguồn (nạp ví, doanh thu bán hàng, hoàn tiền). Hệ thống không gán giả định một lệnh rút tiền thuộc về đơn hàng cụ thể nào.",
                 sorted
@@ -1505,8 +1570,8 @@ public class FundSourceServiceImpl implements FundSourceService {
                     FinancialTraceLayer.BUSINESS_EVENT,
                     "DEPOSIT_REQUEST_CREATED",
                     "Tạo yêu cầu nạp tiền vào ví (" + depositRequest.getCode() + ")",
-                    "Số tiền yêu cầu: " + scaleMoney(depositRequest.getAmount()),
-                    scaleMoney(depositRequest.getAmount()),
+                    "Số tiền yêu cầu: " + FinanceFormatUtils.scaleMoney(depositRequest.getAmount()),
+                    FinanceFormatUtils.scaleMoney(depositRequest.getAmount()),
                     "VND",
                     "INFLOW",
                     null,
@@ -1532,8 +1597,8 @@ public class FundSourceServiceImpl implements FundSourceService {
                     FinancialTraceLayer.INTERNAL_WALLET_MOVEMENT,
                     "WALLET_" + wtx.getType().name(),
                     "Cộng tiền vào ví nội bộ người dùng",
-                    "Số dư trước: " + scaleMoney(wtx.getBalanceBefore()) + " -> sau: " + scaleMoney(wtx.getBalanceAfter()),
-                    scaleMoney(wtx.getAmount()),
+                    "Số dư trước: " + FinanceFormatUtils.scaleMoney(wtx.getBalanceBefore()) + " -> sau: " + FinanceFormatUtils.scaleMoney(wtx.getBalanceAfter()),
+                    FinanceFormatUtils.scaleMoney(wtx.getAmount()),
                     "VND",
                     "INFLOW",
                     null,
@@ -1561,7 +1626,7 @@ public class FundSourceServiceImpl implements FundSourceService {
                 tx.getDepositRequestId(),
                 null,
                 null,
-                scaleMoney(tx.getAmount()),
+                FinanceFormatUtils.scaleMoney(tx.getAmount()),
                 ZERO,
                 ZERO,
                 null,
@@ -1592,7 +1657,7 @@ public class FundSourceServiceImpl implements FundSourceService {
                         "LALAMOVE_ALLOCATION",
                         "Phân bổ vào vận đơn Lalamove",
                         alloc.getNote() != null ? alloc.getNote() : "Phân bổ chi phí cho shipment " + alloc.getShipmentId(),
-                        scaleMoney(alloc.getAllocatedAmount()),
+                        FinanceFormatUtils.scaleMoney(alloc.getAllocatedAmount()),
                         "VND",
                         "OUTFLOW",
                         null,
@@ -1622,7 +1687,7 @@ public class FundSourceServiceImpl implements FundSourceService {
                 tx.getShipmentId(),
                 tx.getLalamovePaymentId(),
                 ZERO,
-                scaleMoney(tx.getAmount()),
+                FinanceFormatUtils.scaleMoney(tx.getAmount()),
                 ZERO,
                 null,
                 sorted
@@ -1642,8 +1707,8 @@ public class FundSourceServiceImpl implements FundSourceService {
         events.add(toFundTxTraceEvent(tx, userNames));
         appendHistoryTraceEvents(events, historyRows, tx, userNames);
         List<FinancialTraceEventResponse> sorted = sequenceTraceEvents(events);
-        BigDecimal inflow = tx.getDirection() == FundFlowDirection.INFLOW ? scaleMoney(tx.getAmount()) : ZERO;
-        BigDecimal outflow = tx.getDirection() == FundFlowDirection.OUTFLOW ? scaleMoney(tx.getAmount()) : ZERO;
+        BigDecimal inflow = tx.getDirection() == FundFlowDirection.INFLOW ? FinanceFormatUtils.scaleMoney(tx.getAmount()) : ZERO;
+        BigDecimal outflow = tx.getDirection() == FundFlowDirection.OUTFLOW ? FinanceFormatUtils.scaleMoney(tx.getAmount()) : ZERO;
         return new TransactionFlowTraceResponse(
                 "TRANSACTION",
                 tx.getId(),
@@ -1672,7 +1737,7 @@ public class FundSourceServiceImpl implements FundSourceService {
                 tx.getSourceAccountCodeSnapshot(), tx.getSourceBankNameSnapshot(), tx.getSourceAccountNumberMasked());
         String destLabel = tx.getDestinationBankName() != null
                 ? tx.getDestinationBankName()
-                        + (tx.getDestinationAccountNumber() != null ? " " + maskAccountNumber(tx.getDestinationAccountNumber()) : "")
+                        + (tx.getDestinationAccountNumber() != null ? " " + FinanceFormatUtils.maskAccountNumber(tx.getDestinationAccountNumber()) : "")
                 : null;
         UUID actorId = tx.getConfirmedByStaffId() != null ? tx.getConfirmedByStaffId() : tx.getRelatedUserId();
         String actorName = actorId == null ? null : userNames.getOrDefault(actorId, tx.getRelatedUserName());
@@ -1686,7 +1751,7 @@ public class FundSourceServiceImpl implements FundSourceService {
                         ? "Dòng tiền ngân hàng VÀO (" + tx.getTransactionType().name() + ")"
                         : "Dòng tiền ngân hàng RA (" + tx.getTransactionType().name() + ")",
                 tx.getTransferDescription(),
-                scaleMoney(tx.getAmount()),
+                FinanceFormatUtils.scaleMoney(tx.getAmount()),
                 tx.getCurrency(),
                 tx.getDirection().name(),
                 sourceLabel,
@@ -1863,7 +1928,7 @@ public class FundSourceServiceImpl implements FundSourceService {
             List<Predicate> predicates = new ArrayList<>();
             predicates.add(cb.notEqual(root.get("transactionStatus"), FundTransactionStatus.CANCELLED));
 
-            String keyword = trimToNull(q);
+            String keyword = FinanceFormatUtils.trimToNull(q);
             if (keyword != null) {
                 String pattern = "%" + keyword.toLowerCase(Locale.ROOT) + "%";
                 predicates.add(cb.or(
@@ -1893,7 +1958,7 @@ public class FundSourceServiceImpl implements FundSourceService {
                         cb.equal(root.get("confirmedByStaffId"), staffId)
                 ));
             }
-            String roleFilter = trimToNull(relatedRole);
+            String roleFilter = FinanceFormatUtils.trimToNull(relatedRole);
             if (roleFilter != null) {
                 predicates.add(cb.equal(cb.upper(root.get("relatedUserRole")), roleFilter.toUpperCase(Locale.ROOT)));
             }
@@ -1909,7 +1974,7 @@ public class FundSourceServiceImpl implements FundSourceService {
             if (withdrawalId != null) {
                 predicates.add(cb.equal(root.get("withdrawalId"), withdrawalId));
             }
-            String bankFilter = trimToNull(bankName);
+            String bankFilter = FinanceFormatUtils.trimToNull(bankName);
             if (bankFilter != null) {
                 String bankPattern = "%" + bankFilter.toLowerCase(Locale.ROOT) + "%";
                 predicates.add(cb.or(
@@ -1952,18 +2017,7 @@ public class FundSourceServiceImpl implements FundSourceService {
         }
         Map<UUID, String> userNames = resolveUserNames(userIds);
         List<FundSourceTransactionHistoryResponse> historyResponses = historyRows.stream()
-                .map(row -> new FundSourceTransactionHistoryResponse(
-                        row.getId(),
-                        row.getFundTransactionId(),
-                        row.getOldReconciliationStatus(),
-                        row.getNewReconciliationStatus(),
-                        row.getAction(),
-                        row.getReason(),
-                        row.getActorId(),
-                        row.getActorId() == null ? null : userNames.get(row.getActorId()),
-                        row.getActorRole(),
-                        row.getCreatedAt()
-                ))
+                .map(row -> fundSourceMapper.toTransactionHistoryResponse(row, userNames))
                 .toList();
         return toTransactionResponse(tx, userNames, true, historyResponses);
     }
@@ -1972,88 +2026,21 @@ public class FundSourceServiceImpl implements FundSourceService {
                                                                 Map<UUID, String> userNames,
                                                                 boolean includeFullDestinationAccount,
                                                                 List<FundSourceTransactionHistoryResponse> history) {
-        return new FundSourceTransactionResponse(
-                tx.getId(),
-                tx.getTransactionCode(),
-                tx.getDirection(),
-                tx.getTransactionType(),
-                tx.getReferenceType(),
-                tx.getReferenceId(),
-                tx.getReferenceCode(),
-                tx.getWithdrawalId(),
-                tx.getWalletTransactionId(),
-                tx.getSourceAccountId(),
-                tx.getSourceAccountCodeSnapshot(),
-                tx.getSourceBankNameSnapshot(),
-                tx.getSourceAccountNumberMasked(),
-                tx.getSourceAccountHolderSnapshot(),
-                tx.getDestinationBankCode(),
-                tx.getDestinationBankName(),
-                maskAccountNumber(tx.getDestinationAccountNumber()),
-                includeFullDestinationAccount ? tx.getDestinationAccountNumber() : null,
-                tx.getDestinationAccountHolder(),
-                scaleMoney(tx.getAmount()),
-                tx.getCurrency(),
-                tx.getExternalBankReference(),
-                tx.getTransferDescription(),
-                tx.getRelatedUserId(),
-                tx.getRelatedUserName(),
-                tx.getRelatedUserRole(),
-                tx.getAcceptedByStaffId(),
-                tx.getAcceptedByStaffId() == null ? null : userNames.get(tx.getAcceptedByStaffId()),
-                tx.getEvidenceUploadedByStaffId(),
-                tx.getEvidenceUploadedByStaffId() == null ? null : userNames.get(tx.getEvidenceUploadedByStaffId()),
-                tx.getConfirmedByStaffId(),
-                tx.getConfirmedByStaffId() == null ? null : userNames.get(tx.getConfirmedByStaffId()),
-                tx.getEvidenceUrl(),
-                tx.getTransferStatus(),
-                tx.getTransactionStatus(),
-                tx.getReconciliationStatus(),
-                tx.getReconciledBy(),
-                tx.getReconciledBy() == null ? null : userNames.get(tx.getReconciledBy()),
-                tx.getReconciledAt(),
-                tx.getReconciliationNote(),
-                tx.getTransferredAt(),
-                tx.getCreatedAt(),
-                history,
-                tx.getOccurredAt() != null ? tx.getOccurredAt() : (tx.getTransferredAt() != null ? tx.getTransferredAt() : tx.getCreatedAt()),
-                tx.getSepayTransactionId(),
-                tx.getDepositRequestId(),
-                tx.getOrderId(),
-                tx.getShipmentId(),
-                tx.getLalamovePaymentId()
-        );
+        return fundSourceMapper.toTransactionResponse(tx, userNames, includeFullDestinationAccount, history);
     }
 
     private PlatformFundSourceAccountResponse toAccountResponse(PlatformFundSourceAccount account,
                                                                 AccountMetrics metrics,
                                                                 boolean includeFullAccountNumber) {
         AccountMetrics effective = metrics != null ? metrics : AccountMetrics.EMPTY;
-        BigDecimal totalInflow = scaleMoney(effective.totalInflow());
-        BigDecimal totalOutflow = scaleMoney(effective.totalOutflow());
-        return new PlatformFundSourceAccountResponse(
-                account.getId(),
-                account.getInternalCode(),
-                account.getBankCode(),
-                account.getBankName(),
-                account.getAccountHolderName(),
-                maskAccountNumber(account.getAccountNumber()),
-                includeFullAccountNumber ? account.getAccountNumber() : null,
-                account.getAccountType(),
-                account.getPurpose(),
-                account.isAllowStaffWithdrawal(),
-                account.getStatus(),
-                account.getNote(),
-                account.getCreatedBy(),
-                account.getUpdatedBy(),
-                account.getCreatedAt(),
-                account.getUpdatedAt(),
-                totalInflow,
-                totalOutflow,
-                scaleMoney(totalInflow.subtract(totalOutflow)),
+        return fundSourceMapper.toAccountResponse(
+                account,
+                effective.totalInflow(),
+                effective.totalOutflow(),
                 effective.transactionCount(),
                 effective.pendingReconciliationCount(),
-                effective.mismatchCount()
+                effective.mismatchCount(),
+                includeFullAccountNumber
         );
     }
 
@@ -2169,31 +2156,8 @@ public class FundSourceServiceImpl implements FundSourceService {
         return "SLFT-" + datePart + "-" + randomPart;
     }
 
-    private static String maskAccountNumber(String raw) {
-        if (raw == null || raw.isBlank()) {
-            return null;
-        }
-        String trimmed = raw.trim();
-        if (trimmed.length() <= 4) {
-            return "****" + trimmed;
-        }
-        return "****" + trimmed.substring(trimmed.length() - 4);
-    }
-
     private static String normalizeCode(String raw) {
         return raw == null ? "" : raw.trim().toUpperCase(Locale.ROOT);
-    }
-
-    private static String trimToNull(String raw) {
-        if (raw == null) {
-            return null;
-        }
-        String trimmed = raw.trim();
-        return trimmed.isEmpty() ? null : trimmed;
-    }
-
-    private static BigDecimal scaleMoney(BigDecimal value) {
-        return value == null ? ZERO : value.setScale(2, RoundingMode.HALF_UP);
     }
 
     private static BigDecimal toBigDecimal(Object value) {
@@ -2207,6 +2171,12 @@ public class FundSourceServiceImpl implements FundSourceService {
         if (value == null) return 0L;
         if (value instanceof Number num) return num.longValue();
         return 0L;
+    }
+
+    private static final class OrderTraceTotals {
+        private BigDecimal inflow = ZERO;
+        private BigDecimal outflow = ZERO;
+        private BigDecimal platformRevenue = ZERO;
     }
 
     private record AccountMetrics(

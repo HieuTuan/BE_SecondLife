@@ -7,6 +7,7 @@ import com.secondlife.secondlife.dto.request.LalamovePaymentCreateRequest;
 import com.secondlife.secondlife.dto.response.FundSourceTransactionResponse;
 import com.secondlife.secondlife.dto.response.LalamoveExpenseSummaryResponse;
 import com.secondlife.secondlife.dto.response.LalamovePaymentResponse;
+import com.secondlife.secondlife.dto.response.ShipmentExpenseItemResponse;
 import com.secondlife.secondlife.entity.LalamovePayment;
 import com.secondlife.secondlife.entity.LalamovePaymentAllocation;
 import com.secondlife.secondlife.entity.PlatformFundSourceAccount;
@@ -21,6 +22,7 @@ import com.secondlife.secondlife.enums.FundTransactionStatus;
 import com.secondlife.secondlife.enums.FundTransferStatus;
 import com.secondlife.secondlife.enums.LalamovePaymentModel;
 import com.secondlife.secondlife.exception.BadRequestException;
+import com.secondlife.secondlife.mapper.LalamoveExpenseMapper;
 import com.secondlife.secondlife.repository.LalamovePaymentAllocationRepository;
 import com.secondlife.secondlife.repository.LalamovePaymentRepository;
 import com.secondlife.secondlife.repository.PlatformFundSourceAccountRepository;
@@ -30,9 +32,14 @@ import com.secondlife.secondlife.service.FundSourceService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mapstruct.factory.Mappers;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
 
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -82,7 +89,8 @@ class AdminLalamoveExpenseServiceImplTest {
                 accountRepository,
                 userRepository,
                 fundSourceService,
-                lalamoveProperties
+                lalamoveProperties,
+                new LalamoveExpenseMapper(Mappers.getMapper(LalamoveExpenseMapper.Delegate.class))
         );
     }
 
@@ -400,5 +408,37 @@ class AdminLalamoveExpenseServiceImplTest {
         service.recordAutoPerTripPaymentIfAbsent(cashShipmentId);
 
         verifyNoInteractions(lalamovePaymentRepository, allocationRepository, accountRepository, fundSourceService);
+    }
+
+    @Test
+    void getLalamoveShipments_delegatesPaymentStateToRepositoryAndUsesDbTotalElements() {
+        UUID shipmentId = UUID.randomUUID();
+        UUID orderId = UUID.randomUUID();
+        Shipment shipment = new Shipment();
+        shipment.setId(shipmentId);
+        shipment.setOrderId(orderId);
+        shipment.setProvider("LALAMOVE");
+        shipment.setLeg("SELLER_TO_BUYER");
+        shipment.setStatus("DELIVERED");
+        shipment.setOrderCode("LLM-PAGE-01");
+        shipment.setActualFee(new BigDecimal("45000.00"));
+
+        Pageable pageable = PageRequest.of(0, 1);
+        Page<Shipment> dbPage = new PageImpl<>(List.of(shipment), pageable, 7L);
+
+        when(shipmentRepository.searchLalamoveShipments(
+                eq("DELIVERED"), eq("SELLER_TO_BUYER"), eq("UNPAID"), eq("LLM"), any(), any(), eq(pageable)))
+                .thenReturn(dbPage);
+        when(allocationRepository.findByShipmentIdInOrderByCreatedAtAsc(List.of(shipmentId)))
+                .thenReturn(List.of());
+
+        Page<ShipmentExpenseItemResponse> result = service.getLalamoveShipments(
+                " DELIVERED ", " SELLER_TO_BUYER ", " unpaid ", " LLM ", null, null, pageable);
+
+        assertEquals(1, result.getContent().size());
+        assertEquals(7L, result.getTotalElements());
+        assertEquals("UNPAID", result.getContent().get(0).paymentState());
+        verify(shipmentRepository).searchLalamoveShipments(
+                eq("DELIVERED"), eq("SELLER_TO_BUYER"), eq("UNPAID"), eq("LLM"), any(), any(), eq(pageable));
     }
 }

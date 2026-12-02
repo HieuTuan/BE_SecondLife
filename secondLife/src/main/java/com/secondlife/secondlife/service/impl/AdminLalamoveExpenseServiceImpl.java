@@ -1,12 +1,12 @@
 package com.secondlife.secondlife.service.impl;
 
+import com.secondlife.secondlife.common.FinanceFormatUtils;
 import com.secondlife.secondlife.config.LalamoveProperties;
 import com.secondlife.secondlife.dto.request.LalamoveAllocationItemRequest;
 import com.secondlife.secondlife.dto.request.LalamovePaymentAllocateRequest;
 import com.secondlife.secondlife.dto.request.LalamovePaymentCreateRequest;
 import com.secondlife.secondlife.dto.response.FundSourceTransactionResponse;
 import com.secondlife.secondlife.dto.response.LalamoveExpenseSummaryResponse;
-import com.secondlife.secondlife.dto.response.LalamovePaymentAllocationResponse;
 import com.secondlife.secondlife.dto.response.LalamovePaymentResponse;
 import com.secondlife.secondlife.dto.response.ShipmentExpenseItemResponse;
 import com.secondlife.secondlife.entity.LalamovePayment;
@@ -23,6 +23,7 @@ import com.secondlife.secondlife.enums.LalamovePaymentModel;
 import com.secondlife.secondlife.exception.BadRequestException;
 import com.secondlife.secondlife.exception.ConflictException;
 import com.secondlife.secondlife.exception.NotFoundException;
+import com.secondlife.secondlife.mapper.LalamoveExpenseMapper;
 import com.secondlife.secondlife.repository.LalamovePaymentAllocationRepository;
 import com.secondlife.secondlife.repository.LalamovePaymentRepository;
 import com.secondlife.secondlife.repository.PlatformFundSourceAccountRepository;
@@ -41,7 +42,6 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
-import java.math.RoundingMode;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
@@ -63,7 +63,7 @@ public class AdminLalamoveExpenseServiceImpl implements AdminLalamoveExpenseServ
     private static final String DEFAULT_LALAMOVE_SOURCE_CODE = "SL-LALAMOVE-PAY";
     private static final Set<String> EXCLUDED_SHIPMENT_STATUSES =
             Set.of("CANCELLED", "CANCELED", "FAILED", "REJECTED", "EXPIRED");
-    private static final BigDecimal ZERO = BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP);
+    private static final BigDecimal ZERO = FinanceFormatUtils.ZERO;
     private static final Instant MAX_INSTANT = Instant.parse("9999-12-31T23:59:59Z");
     private static final DateTimeFormatter CODE_DATE_FORMAT =
             DateTimeFormatter.ofPattern("yyyyMMdd").withZone(ZoneOffset.UTC);
@@ -77,6 +77,7 @@ public class AdminLalamoveExpenseServiceImpl implements AdminLalamoveExpenseServ
     private final UserRepository userRepository;
     private final FundSourceService fundSourceService;
     private final LalamoveProperties lalamoveProperties;
+    private final LalamoveExpenseMapper lalamoveExpenseMapper;
 
     @Override
     @Transactional(readOnly = true)
@@ -87,15 +88,15 @@ public class AdminLalamoveExpenseServiceImpl implements AdminLalamoveExpenseServ
             throw new BadRequestException("Thời gian bắt đầu không được sau thời gian kết thúc");
         }
 
-        BigDecimal totalRecordedShippingExpense = scaleMoney(
+        BigDecimal totalRecordedShippingExpense = FinanceFormatUtils.scaleMoney(
                 shipmentRepository.sumLalamoveEffectiveFeeInRange(effectiveFrom, effectiveTo));
-        BigDecimal totalActualLalamovePaid = scaleMoney(
+        BigDecimal totalActualLalamovePaid = FinanceFormatUtils.scaleMoney(
                 lalamovePaymentRepository.sumRecordedAmountInRange(effectiveFrom, effectiveTo));
-        BigDecimal totalAllocatedToShipments = scaleMoney(
+        BigDecimal totalAllocatedToShipments = FinanceFormatUtils.scaleMoney(
                 allocationRepository.sumAllocatedInPaymentRange(effectiveFrom, effectiveTo));
-        BigDecimal totalUnpaidShippingExpense = scaleMoney(
+        BigDecimal totalUnpaidShippingExpense = FinanceFormatUtils.scaleMoney(
                 totalRecordedShippingExpense.subtract(totalAllocatedToShipments).max(ZERO));
-        BigDecimal unallocatedPrepaidAmount = scaleMoney(
+        BigDecimal unallocatedPrepaidAmount = FinanceFormatUtils.scaleMoney(
                 totalActualLalamovePaid.subtract(totalAllocatedToShipments).max(ZERO));
         long pendingReconciliationCount = lalamovePaymentRepository.countByReconciliationStatusInRange(
                 FundReconciliationStatus.PENDING_RECONCILIATION, effectiveFrom, effectiveTo);
@@ -126,8 +127,19 @@ public class AdminLalamoveExpenseServiceImpl implements AdminLalamoveExpenseServ
             throw new BadRequestException("Thời gian bắt đầu không được sau thời gian kết thúc");
         }
 
+        String normalizedPaymentState = FinanceFormatUtils.trimToNull(paymentState);
+        if (normalizedPaymentState != null) {
+            normalizedPaymentState = normalizedPaymentState.toUpperCase(Locale.ROOT);
+        }
+
         Page<Shipment> page = shipmentRepository.searchLalamoveShipments(
-                trimToNull(status), trimToNull(leg), trimToNull(q), effectiveFrom, effectiveTo, pageable);
+                FinanceFormatUtils.trimToNull(status),
+                FinanceFormatUtils.trimToNull(leg),
+                normalizedPaymentState,
+                FinanceFormatUtils.trimToNull(q),
+                effectiveFrom,
+                effectiveTo,
+                pageable);
         if (page.isEmpty()) {
             return Page.empty(pageable);
         }
@@ -154,25 +166,22 @@ public class AdminLalamoveExpenseServiceImpl implements AdminLalamoveExpenseServ
             if (payment == null || !"RECORDED".equalsIgnoreCase(payment.getStatus())) {
                 continue;
             }
-            allocatedByShipment.merge(alloc.getShipmentId(), scaleMoney(alloc.getAllocatedAmount()),
-                    (a, b) -> scaleMoney(a.add(b)));
+            allocatedByShipment.merge(alloc.getShipmentId(), FinanceFormatUtils.scaleMoney(alloc.getAllocatedAmount()),
+                    (a, b) -> FinanceFormatUtils.scaleMoney(a.add(b)));
             paymentCodesByShipment.computeIfAbsent(alloc.getShipmentId(), k -> new LinkedHashSet<>())
                     .add(payment.getPaymentCode());
         }
 
         List<ShipmentExpenseItemResponse> items = new ArrayList<>();
-        String stateFilter = trimToNull(paymentState);
         for (Shipment shipment : page.getContent()) {
-            BigDecimal quotedFee = scaleMoney(shipment.getQuotedFee());
-            BigDecimal actualFee = shipment.getActualFee() != null ? scaleMoney(shipment.getActualFee()) : null;
+            BigDecimal quotedFee = FinanceFormatUtils.scaleMoney(shipment.getQuotedFee());
+            BigDecimal actualFee = shipment.getActualFee() != null
+                    ? FinanceFormatUtils.scaleMoney(shipment.getActualFee()) : null;
             BigDecimal effectiveFee = actualFee != null ? actualFee : quotedFee;
             BigDecimal allocatedPaid = allocatedByShipment.getOrDefault(shipment.getId(), ZERO);
-            BigDecimal unpaid = scaleMoney(effectiveFee.subtract(allocatedPaid).max(ZERO));
+            BigDecimal unpaid = FinanceFormatUtils.scaleMoney(effectiveFee.subtract(allocatedPaid).max(ZERO));
             String resolvedState = resolvePaymentState(effectiveFee, allocatedPaid);
 
-            if (stateFilter != null && !stateFilter.equalsIgnoreCase(resolvedState)) {
-                continue;
-            }
             List<String> codes = new ArrayList<>(paymentCodesByShipment.getOrDefault(shipment.getId(), Set.of()));
             items.add(new ShipmentExpenseItemResponse(
                     shipment.getId(),
@@ -196,8 +205,7 @@ public class AdminLalamoveExpenseServiceImpl implements AdminLalamoveExpenseServ
             ));
         }
 
-        long totalElements = stateFilter == null ? page.getTotalElements() : items.size();
-        return new PageImpl<>(items, pageable, totalElements);
+        return new PageImpl<>(items, pageable, page.getTotalElements());
     }
 
     @Override
@@ -243,7 +251,7 @@ public class AdminLalamoveExpenseServiceImpl implements AdminLalamoveExpenseServ
         }
         Map<UUID, String> userNames = resolveUserNames(actorIds);
 
-        return page.map(payment -> toPaymentResponse(
+        return page.map(payment -> lalamoveExpenseMapper.toPaymentResponse(
                 payment,
                 allocationsByPayment.getOrDefault(payment.getId(), List.of()),
                 shipmentsById,
@@ -265,7 +273,7 @@ public class AdminLalamoveExpenseServiceImpl implements AdminLalamoveExpenseServ
             throw new BadRequestException("Tài khoản nguồn này không được phép dùng để chi tiền (OUTFLOW)");
         }
 
-        BigDecimal paymentAmount = scaleMoney(request.amount());
+        BigDecimal paymentAmount = FinanceFormatUtils.scaleMoney(request.amount());
         List<LalamoveAllocationItemRequest> allocationRequests =
                 request.allocations() != null ? request.allocations() : List.of();
         Map<UUID, Shipment> validatedShipments = validateAllocations(allocationRequests, ZERO, paymentAmount, null);
@@ -277,19 +285,19 @@ public class AdminLalamoveExpenseServiceImpl implements AdminLalamoveExpenseServ
         payment.setPaymentCode(paymentCode);
         payment.setPaymentModel(request.paymentModel());
         payment.setProviderName("LALAMOVE");
-        payment.setProviderAccountLabel(trimToNull(request.providerAccountLabel()));
+        payment.setProviderAccountLabel(FinanceFormatUtils.trimToNull(request.providerAccountLabel()));
         payment.setSourceAccountId(sourceAccount.getId());
         payment.setSourceAccountCodeSnapshot(sourceAccount.getInternalCode());
         payment.setSourceBankNameSnapshot(sourceAccount.getBankName());
-        payment.setSourceAccountNumberMasked(maskAccountNumber(sourceAccount.getAccountNumber()));
+        payment.setSourceAccountNumberMasked(FinanceFormatUtils.maskAccountNumber(sourceAccount.getAccountNumber()));
         payment.setSourceAccountHolderSnapshot(sourceAccount.getAccountHolderName());
         payment.setAmount(paymentAmount);
         payment.setCurrency("VND");
-        payment.setExternalBankReference(trimToNull(request.externalBankReference()));
-        payment.setInvoiceNumber(trimToNull(request.invoiceNumber()));
+        payment.setExternalBankReference(FinanceFormatUtils.trimToNull(request.externalBankReference()));
+        payment.setInvoiceNumber(FinanceFormatUtils.trimToNull(request.invoiceNumber()));
         payment.setPaymentDate(paymentDate);
-        payment.setEvidenceUrl(trimToNull(request.evidenceUrl()));
-        payment.setNote(trimToNull(request.note()));
+        payment.setEvidenceUrl(FinanceFormatUtils.trimToNull(request.evidenceUrl()));
+        payment.setNote(FinanceFormatUtils.trimToNull(request.note()));
         payment.setStatus("RECORDED");
         payment.setReconciliationStatus(FundReconciliationStatus.PENDING_RECONCILIATION);
         payment.setRecordedBy(actorId);
@@ -329,14 +337,14 @@ public class AdminLalamoveExpenseServiceImpl implements AdminLalamoveExpenseServ
             alloc.setLalamovePaymentId(savedPayment.getId());
             alloc.setShipmentId(item.shipmentId());
             alloc.setOrderId(shipment != null ? shipment.getOrderId() : null);
-            alloc.setAllocatedAmount(scaleMoney(item.allocatedAmount()));
-            alloc.setNote(trimToNull(item.note()));
+            alloc.setAllocatedAmount(FinanceFormatUtils.scaleMoney(item.allocatedAmount()));
+            alloc.setNote(FinanceFormatUtils.trimToNull(item.note()));
             alloc.setCreatedBy(actorId);
             savedAllocations.add(allocationRepository.save(alloc));
         }
 
         Map<UUID, String> userNames = actorId == null ? Map.of() : resolveUserNames(Set.of(actorId));
-        return toPaymentResponse(savedPayment, savedAllocations, validatedShipments, userNames);
+        return lalamoveExpenseMapper.toPaymentResponse(savedPayment, savedAllocations, validatedShipments, userNames);
     }
 
     @Override
@@ -350,9 +358,9 @@ public class AdminLalamoveExpenseServiceImpl implements AdminLalamoveExpenseServ
             throw new ConflictException("Chỉ có thể phân bổ cho khoản thanh toán Lalamove ở trạng thái RECORDED");
         }
 
-        BigDecimal alreadyAllocated = scaleMoney(allocationRepository.sumAllocatedByPaymentId(paymentId));
+        BigDecimal alreadyAllocated = FinanceFormatUtils.scaleMoney(allocationRepository.sumAllocatedByPaymentId(paymentId));
         Map<UUID, Shipment> validatedShipments = validateAllocations(
-                request.allocations(), alreadyAllocated, scaleMoney(payment.getAmount()), paymentId);
+                request.allocations(), alreadyAllocated, FinanceFormatUtils.scaleMoney(payment.getAmount()), paymentId);
 
         for (LalamoveAllocationItemRequest item : request.allocations()) {
             Shipment shipment = validatedShipments.get(item.shipmentId());
@@ -360,8 +368,8 @@ public class AdminLalamoveExpenseServiceImpl implements AdminLalamoveExpenseServ
             alloc.setLalamovePaymentId(payment.getId());
             alloc.setShipmentId(item.shipmentId());
             alloc.setOrderId(shipment != null ? shipment.getOrderId() : null);
-            alloc.setAllocatedAmount(scaleMoney(item.allocatedAmount()));
-            alloc.setNote(trimToNull(item.note()));
+            alloc.setAllocatedAmount(FinanceFormatUtils.scaleMoney(item.allocatedAmount()));
+            alloc.setNote(FinanceFormatUtils.trimToNull(item.note()));
             alloc.setCreatedBy(actorId);
             allocationRepository.save(alloc);
         }
@@ -381,7 +389,7 @@ public class AdminLalamoveExpenseServiceImpl implements AdminLalamoveExpenseServ
         Map<UUID, String> userNames = payment.getRecordedBy() == null
                 ? Map.of()
                 : resolveUserNames(Set.of(payment.getRecordedBy()));
-        return toPaymentResponse(payment, allAllocations, shipmentsById, userNames);
+        return lalamoveExpenseMapper.toPaymentResponse(payment, allAllocations, shipmentsById, userNames);
     }
 
     @Override
@@ -393,7 +401,7 @@ public class AdminLalamoveExpenseServiceImpl implements AdminLalamoveExpenseServ
             throw new ConflictException("Chứng từ thanh toán Lalamove đã bị hủy trước đó");
         }
 
-        String effectiveReason = trimToNull(reason);
+        String effectiveReason = FinanceFormatUtils.trimToNull(reason);
         if (effectiveReason == null) {
             effectiveReason = "Admin hủy chứng từ thanh toán Lalamove";
         }
@@ -408,7 +416,7 @@ public class AdminLalamoveExpenseServiceImpl implements AdminLalamoveExpenseServ
         Map<UUID, String> userNames = saved.getRecordedBy() == null
                 ? Map.of()
                 : resolveUserNames(Set.of(saved.getRecordedBy()));
-        return toPaymentResponse(saved, List.of(), Map.of(), userNames);
+        return lalamoveExpenseMapper.toPaymentResponse(saved, List.of(), Map.of(), userNames);
     }
 
     @Override
@@ -428,13 +436,13 @@ public class AdminLalamoveExpenseServiceImpl implements AdminLalamoveExpenseServ
         }
 
         BigDecimal effectiveFee = shipment.getActualFee() != null
-                ? scaleMoney(shipment.getActualFee())
-                : scaleMoney(shipment.getQuotedFee());
+                ? FinanceFormatUtils.scaleMoney(shipment.getActualFee())
+                : FinanceFormatUtils.scaleMoney(shipment.getQuotedFee());
         if (effectiveFee.signum() <= 0) {
             return;
         }
 
-        BigDecimal alreadyAllocated = scaleMoney(allocationRepository.sumAllocatedByShipmentId(shipmentId));
+        BigDecimal alreadyAllocated = FinanceFormatUtils.scaleMoney(allocationRepository.sumAllocatedByShipmentId(shipmentId));
         if (alreadyAllocated.signum() > 0) {
             return;
         }
@@ -458,7 +466,7 @@ public class AdminLalamoveExpenseServiceImpl implements AdminLalamoveExpenseServ
         payment.setSourceAccountId(sourceAccount.getId());
         payment.setSourceAccountCodeSnapshot(sourceAccount.getInternalCode());
         payment.setSourceBankNameSnapshot(sourceAccount.getBankName());
-        payment.setSourceAccountNumberMasked(maskAccountNumber(sourceAccount.getAccountNumber()));
+        payment.setSourceAccountNumberMasked(FinanceFormatUtils.maskAccountNumber(sourceAccount.getAccountNumber()));
         payment.setSourceAccountHolderSnapshot(sourceAccount.getAccountHolderName());
         payment.setAmount(effectiveFee);
         payment.setCurrency("VND");
@@ -536,7 +544,7 @@ public class AdminLalamoveExpenseServiceImpl implements AdminLalamoveExpenseServ
     }
 
     private static String buildAutoTripReference(Shipment shipment) {
-        String orderCode = trimToNull(shipment.getOrderCode());
+        String orderCode = FinanceFormatUtils.trimToNull(shipment.getOrderCode());
         if (orderCode != null) {
             return "LLM-TRIP-" + orderCode;
         }
@@ -561,17 +569,17 @@ public class AdminLalamoveExpenseServiceImpl implements AdminLalamoveExpenseServ
                     && allocationRepository.existsByLalamovePaymentIdAndShipmentId(existingPaymentId, item.shipmentId())) {
                 throw new ConflictException("Vận đơn đã được phân bổ trên chứng từ thanh toán này: " + item.shipmentId());
             }
-            BigDecimal allocAmount = scaleMoney(item.allocatedAmount());
+            BigDecimal allocAmount = FinanceFormatUtils.scaleMoney(item.allocatedAmount());
             if (allocAmount.signum() <= 0) {
                 throw new BadRequestException("Số tiền phân bổ phải lớn hơn 0");
             }
-            incomingTotal = scaleMoney(incomingTotal.add(allocAmount));
+            incomingTotal = FinanceFormatUtils.scaleMoney(incomingTotal.add(allocAmount));
         }
 
         if (existingAllocated.add(incomingTotal).compareTo(totalPaymentAmount) > 0) {
             throw new BadRequestException(String.format(
                     "Tổng số tiền phân bổ (%s) vượt quá số tiền thanh toán Lalamove (%s)",
-                    scaleMoney(existingAllocated.add(incomingTotal)),
+                    FinanceFormatUtils.scaleMoney(existingAllocated.add(incomingTotal)),
                     totalPaymentAmount
             ));
         }
@@ -597,75 +605,20 @@ public class AdminLalamoveExpenseServiceImpl implements AdminLalamoveExpenseServ
                 throw new BadRequestException("Không thể phân bổ chi phí cho vận đơn người dùng tự thanh toán tiền mặt: " + shipmentId);
             }
             BigDecimal effectiveFee = shipment.getActualFee() != null
-                    ? scaleMoney(shipment.getActualFee())
-                    : scaleMoney(shipment.getQuotedFee());
-            BigDecimal existingShipmentAllocated = scaleMoney(allocationRepository.sumAllocatedByShipmentId(shipmentId));
-            BigDecimal allocAmount = scaleMoney(item.allocatedAmount());
+                    ? FinanceFormatUtils.scaleMoney(shipment.getActualFee())
+                    : FinanceFormatUtils.scaleMoney(shipment.getQuotedFee());
+            BigDecimal existingShipmentAllocated = FinanceFormatUtils.scaleMoney(allocationRepository.sumAllocatedByShipmentId(shipmentId));
+            BigDecimal allocAmount = FinanceFormatUtils.scaleMoney(item.allocatedAmount());
             if (existingShipmentAllocated.add(allocAmount).compareTo(effectiveFee) > 0) {
                 throw new BadRequestException(String.format(
                         "Tổng số tiền phân bổ cho vận đơn %s (%s) vượt quá cước phí thực tế (%s)",
                         shipmentId,
-                        scaleMoney(existingShipmentAllocated.add(allocAmount)),
+                        FinanceFormatUtils.scaleMoney(existingShipmentAllocated.add(allocAmount)),
                         effectiveFee
                 ));
             }
         }
         return shipmentsById;
-    }
-
-    private LalamovePaymentResponse toPaymentResponse(LalamovePayment payment,
-                                                      List<LalamovePaymentAllocation> allocations,
-                                                      Map<UUID, Shipment> shipmentsById,
-                                                      Map<UUID, String> userNames) {
-        BigDecimal allocatedTotal = ZERO;
-        List<LalamovePaymentAllocationResponse> allocationResponses = new ArrayList<>(allocations.size());
-        for (LalamovePaymentAllocation alloc : allocations) {
-            BigDecimal amt = scaleMoney(alloc.getAllocatedAmount());
-            allocatedTotal = scaleMoney(allocatedTotal.add(amt));
-            Shipment shipment = shipmentsById.get(alloc.getShipmentId());
-            allocationResponses.add(new LalamovePaymentAllocationResponse(
-                    alloc.getId(),
-                    alloc.getLalamovePaymentId(),
-                    alloc.getShipmentId(),
-                    alloc.getOrderId(),
-                    shipment != null ? shipment.getOrderCode() : null,
-                    shipment != null ? shipment.getClientOrderCode() : null,
-                    amt,
-                    alloc.getNote(),
-                    alloc.getCreatedBy(),
-                    alloc.getCreatedAt()
-            ));
-        }
-        BigDecimal amount = scaleMoney(payment.getAmount());
-        BigDecimal unallocated = scaleMoney(amount.subtract(allocatedTotal).max(ZERO));
-        return new LalamovePaymentResponse(
-                payment.getId(),
-                payment.getPaymentCode(),
-                payment.getPaymentModel(),
-                payment.getProviderName(),
-                payment.getProviderAccountLabel(),
-                payment.getSourceAccountId(),
-                payment.getSourceAccountCodeSnapshot(),
-                payment.getSourceBankNameSnapshot(),
-                payment.getSourceAccountNumberMasked(),
-                payment.getSourceAccountHolderSnapshot(),
-                amount,
-                allocatedTotal,
-                unallocated,
-                payment.getCurrency(),
-                payment.getExternalBankReference(),
-                payment.getInvoiceNumber(),
-                payment.getPaymentDate(),
-                payment.getEvidenceUrl(),
-                payment.getNote(),
-                payment.getFundSourceTransactionId(),
-                payment.getStatus(),
-                payment.getReconciliationStatus(),
-                payment.getRecordedBy(),
-                payment.getRecordedBy() == null ? null : userNames.get(payment.getRecordedBy()),
-                payment.getCreatedAt(),
-                allocationResponses
-        );
     }
 
     private Map<UUID, String> resolveUserNames(Set<UUID> userIds) {
@@ -711,28 +664,5 @@ public class AdminLalamoveExpenseServiceImpl implements AdminLalamoveExpenseServ
         String datePart = CODE_DATE_FORMAT.format(date != null ? date : Instant.now());
         String randomPart = UUID.randomUUID().toString().replace("-", "").substring(0, 8).toUpperCase(Locale.ROOT);
         return "SLLM-" + datePart + "-" + randomPart;
-    }
-
-    private static String maskAccountNumber(String raw) {
-        if (raw == null || raw.isBlank()) {
-            return null;
-        }
-        String trimmed = raw.trim();
-        if (trimmed.length() <= 4) {
-            return "****" + trimmed;
-        }
-        return "****" + trimmed.substring(trimmed.length() - 4);
-    }
-
-    private static BigDecimal scaleMoney(BigDecimal value) {
-        return value == null ? ZERO : value.setScale(2, RoundingMode.HALF_UP);
-    }
-
-    private static String trimToNull(String raw) {
-        if (raw == null) {
-            return null;
-        }
-        String trimmed = raw.trim();
-        return trimmed.isEmpty() ? null : trimmed;
     }
 }

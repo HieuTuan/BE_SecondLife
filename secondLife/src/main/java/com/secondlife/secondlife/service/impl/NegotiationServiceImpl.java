@@ -1,5 +1,6 @@
 package com.secondlife.secondlife.service.impl;
 
+import com.secondlife.secondlife.common.NegotiationOfferPayloadBuilder;
 import com.secondlife.secondlife.common.PageableUtils;
 import com.secondlife.secondlife.dto.request.NegotiationRequestDTO;
 import com.secondlife.secondlife.dto.request.SellerCounterOfferRequestDTO;
@@ -467,26 +468,7 @@ public class NegotiationServiceImpl implements NegotiationService {
         chatService.sendSystemMessage(
                 negotiation.getPost().getId(),
                 negotiation.getBuyer().getId(),
-                buildOfferPayload(negotiation)
+                NegotiationOfferPayloadBuilder.buildOfferPayload(negotiation)
         );
-    }
-
-    private String buildOfferPayload(Negotiation negotiation) {
-        String senderRole = isSellerProposed(negotiation) ? "seller" : "buyer";
-        StringBuilder json = new StringBuilder();
-        json.append("{\"type\":\"OFFER\",\"status\":\"")
-                .append(negotiation.getStatus())
-                .append("\",\"price\":")
-                .append(negotiation.getOfferedPrice())
-                .append(",\"negotiationId\":\"")
-                .append(negotiation.getId())
-                .append("\",\"senderRole\":\"")
-                .append(senderRole)
-                .append("\"");
-        if (negotiation.getExpiredAt() != null) {
-            json.append(",\"expiredAt\":\"").append(negotiation.getExpiredAt()).append("\"");
-        }
-        json.append("}");
-        return json.toString();
     }
 }

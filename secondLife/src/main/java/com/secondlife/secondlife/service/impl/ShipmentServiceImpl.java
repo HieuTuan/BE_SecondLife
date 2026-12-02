@@ -58,6 +58,8 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -1291,13 +1293,33 @@ public class ShipmentServiceImpl implements ShipmentService {
         if ("DELIVERED".equals(shipment.getStatus())
                 && "LALAMOVE".equalsIgnoreCase(shipment.getProvider())
                 && adminLalamoveExpenseService != null) {
+            shipments.save(shipment);
+            scheduleAutoLalamovePerTripRecording(shipment.getId());
+        }
+    }
+
+    private void scheduleAutoLalamovePerTripRecording(UUID shipmentId) {
+        if (shipmentId == null || adminLalamoveExpenseService == null) {
+            return;
+        }
+        Runnable recordTask = () -> {
             try {
-                shipments.save(shipment);
-                adminLalamoveExpenseService.recordAutoPerTripPaymentIfAbsent(shipment.getId());
+                adminLalamoveExpenseService.recordAutoPerTripPaymentIfAbsent(shipmentId);
             } catch (RuntimeException ex) {
                 log.warn("Failed to auto-record Lalamove PER_TRIP payment for shipment {}: {}",
-                        shipment.getId(), ex.getMessage());
+                        shipmentId, ex.getMessage());
             }
+        };
+        if (TransactionSynchronizationManager.isActualTransactionActive()
+                && TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    recordTask.run();
+                }
+            });
+        } else {
+            recordTask.run();
         }
     }
 

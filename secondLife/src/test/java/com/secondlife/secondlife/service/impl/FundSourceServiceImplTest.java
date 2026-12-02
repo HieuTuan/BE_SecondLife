@@ -41,6 +41,7 @@ import com.secondlife.secondlife.enums.WalletTransactionType;
 import com.secondlife.secondlife.exception.BadRequestException;
 import com.secondlife.secondlife.exception.ConflictException;
 import com.secondlife.secondlife.exception.NotFoundException;
+import com.secondlife.secondlife.mapper.FundSourceMapper;
 import com.secondlife.secondlife.repository.DepositRequestRepository;
 import com.secondlife.secondlife.repository.FundSourceTransactionHistoryRepository;
 import com.secondlife.secondlife.repository.FundSourceTransactionRepository;
@@ -63,6 +64,7 @@ import com.secondlife.secondlife.repository.WalletWithdrawalRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mapstruct.factory.Mappers;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -155,7 +157,8 @@ class FundSourceServiceImplTest {
                 lalamovePaymentAllocationRepository,
                 orderCommissionSnapshotRepository,
                 orderSettlementRepository,
-                returnShippingFeeRepository
+                returnShippingFeeRepository,
+                new FundSourceMapper(Mappers.getMapper(FundSourceMapper.Delegate.class))
         );
         adminId = UUID.randomUUID();
         staffId = UUID.randomUUID();

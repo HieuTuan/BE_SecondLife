@@ -1,5 +1,6 @@
 package com.secondlife.secondlife.service.impl;
 
+import com.secondlife.secondlife.common.FinanceFormatUtils;
 import com.secondlife.secondlife.config.OrderBankTransferProperties;
 import com.secondlife.secondlife.dto.request.SePayWebhookDTO;
 import com.secondlife.secondlife.dto.response.OrderBankPaymentResponse;
@@ -37,9 +38,6 @@ import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
-import java.time.LocalDateTime;
-import java.time.ZoneId;
-import java.time.format.DateTimeFormatter;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -47,8 +45,6 @@ import java.util.UUID;
 
 @Service("orderBankPaymentService")
 public class OrderBankPaymentServiceImpl implements OrderBankPaymentService {
-    private static final DateTimeFormatter SEPAY_DATE_FORMAT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
-    private static final ZoneId VN_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
 
     private final OrderMapper orderMapper;
 
@@ -115,7 +111,7 @@ public class OrderBankPaymentServiceImpl implements OrderBankPaymentService {
                 event.transferAmount(),
                 event.accountNumber(),
                 event.referenceCode(),
-                parseSepayOccurredAt(event.transactionDate()),
+                FinanceFormatUtils.parseSepayOccurredAt(event.transactionDate(), clock),
                 request.getId(),
                 order.getId(),
                 buyer != null ? buyer.getId() : null,
@@ -210,21 +206,5 @@ public class OrderBankPaymentServiceImpl implements OrderBankPaymentService {
         var remaining=("PENDING".equals(status)||"PARTIALLY_PAID".equals(status))?
             r.getAmount().subtract(r.getReceivedAmount()).max(BigDecimal.ZERO):BigDecimal.ZERO;
         return orderMapper.toBankPaymentResponse(order, r, status, remaining, bankAccountName, bankAccountNumber, bankName);
-    }
-
-    private Instant parseSepayOccurredAt(String transactionDate) {
-        if (transactionDate == null || transactionDate.isBlank()) {
-            return clock.instant();
-        }
-        String trimmed = transactionDate.trim();
-        try {
-            return Instant.parse(trimmed);
-        } catch (Exception ignored) {
-            try {
-                return LocalDateTime.parse(trimmed, SEPAY_DATE_FORMAT).atZone(VN_ZONE).toInstant();
-            } catch (Exception ignoredAgain) {
-                return clock.instant();
-            }
-        }
     }
 }

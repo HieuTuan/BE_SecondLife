@@ -96,6 +96,32 @@ public interface ShipmentRepository extends JpaRepository<Shipment,UUID>, Refres
               AND s.status NOT IN ('CANCELLED', 'CANCELED', 'FAILED', 'REJECTED', 'EXPIRED')
               AND (:status IS NULL OR :status = '' OR UPPER(s.status) = UPPER(:status))
               AND (:leg IS NULL OR :leg = '' OR UPPER(s.leg) = UPPER(:leg))
+              AND (:paymentState IS NULL OR :paymentState = ''
+                   OR (UPPER(:paymentState) = 'PAID'
+                       AND COALESCE(s.actualFee, s.quotedFee, 0) > 0
+                       AND COALESCE((SELECT SUM(a.allocatedAmount)
+                                     FROM LalamovePaymentAllocation a, LalamovePayment p
+                                     WHERE a.lalamovePaymentId = p.id
+                                       AND UPPER(p.status) = 'RECORDED'
+                                       AND a.shipmentId = s.id), 0) >= COALESCE(s.actualFee, s.quotedFee, 0))
+                   OR (UPPER(:paymentState) = 'PARTIALLY_PAID'
+                       AND COALESCE((SELECT SUM(a.allocatedAmount)
+                                     FROM LalamovePaymentAllocation a, LalamovePayment p
+                                     WHERE a.lalamovePaymentId = p.id
+                                       AND UPPER(p.status) = 'RECORDED'
+                                       AND a.shipmentId = s.id), 0) > 0
+                       AND (COALESCE(s.actualFee, s.quotedFee, 0) <= 0
+                            OR COALESCE((SELECT SUM(a.allocatedAmount)
+                                         FROM LalamovePaymentAllocation a, LalamovePayment p
+                                         WHERE a.lalamovePaymentId = p.id
+                                           AND UPPER(p.status) = 'RECORDED'
+                                           AND a.shipmentId = s.id), 0) < COALESCE(s.actualFee, s.quotedFee, 0)))
+                   OR (UPPER(:paymentState) = 'UNPAID'
+                       AND COALESCE((SELECT SUM(a.allocatedAmount)
+                                     FROM LalamovePaymentAllocation a, LalamovePayment p
+                                     WHERE a.lalamovePaymentId = p.id
+                                       AND UPPER(p.status) = 'RECORDED'
+                                       AND a.shipmentId = s.id), 0) <= 0))
               AND (:q IS NULL OR :q = ''
                    OR LOWER(COALESCE(s.orderCode, '')) LIKE LOWER(CONCAT('%', :q, '%'))
                    OR LOWER(COALESCE(s.clientOrderCode, '')) LIKE LOWER(CONCAT('%', :q, '%'))
@@ -106,6 +132,7 @@ public interface ShipmentRepository extends JpaRepository<Shipment,UUID>, Refres
             """)
     Page<Shipment> searchLalamoveShipments(@Param("status") String status,
                                            @Param("leg") String leg,
+                                           @Param("paymentState") String paymentState,
                                            @Param("q") String q,
                                            @Param("from") Instant from,
                                            @Param("to") Instant to,

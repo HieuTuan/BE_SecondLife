@@ -1,5 +1,6 @@
 package com.secondlife.secondlife.scheduler;
 
+import com.secondlife.secondlife.common.NegotiationOfferPayloadBuilder;
 import com.secondlife.secondlife.entity.Negotiation;
 import com.secondlife.secondlife.entity.Post;
 import com.secondlife.secondlife.enums.NegotiationStatus;
@@ -68,7 +69,7 @@ public class NegotiationExpirationScheduler {
 
                 // Notify room with updated OFFER status
                 chatService.sendSystemMessage(post.getId(), negotiation.getBuyer().getId(),
-                        buildOfferPayload(negotiation));
+                        NegotiationOfferPayloadBuilder.buildOfferPayload(negotiation));
             }
         }
     }
@@ -93,26 +94,7 @@ public class NegotiationExpirationScheduler {
             negotiationRepository.save(negotiation);
 
             chatService.sendSystemMessage(negotiation.getPost().getId(), negotiation.getBuyer().getId(),
-                    buildOfferPayload(negotiation));
+                    NegotiationOfferPayloadBuilder.buildOfferPayload(negotiation));
         }
-    }
-
-    private String buildOfferPayload(Negotiation negotiation) {
-        String senderRole = "SELLER".equalsIgnoreCase(negotiation.getProposedByRole()) ? "seller" : "buyer";
-        StringBuilder json = new StringBuilder();
-        json.append("{\"type\":\"OFFER\",\"status\":\"")
-                .append(negotiation.getStatus())
-                .append("\",\"price\":")
-                .append(negotiation.getOfferedPrice())
-                .append(",\"negotiationId\":\"")
-                .append(negotiation.getId())
-                .append("\",\"senderRole\":\"")
-                .append(senderRole)
-                .append("\"");
-        if (negotiation.getExpiredAt() != null) {
-            json.append(",\"expiredAt\":\"").append(negotiation.getExpiredAt()).append("\"");
-        }
-        json.append("}");
-        return json.toString();
     }
 }
