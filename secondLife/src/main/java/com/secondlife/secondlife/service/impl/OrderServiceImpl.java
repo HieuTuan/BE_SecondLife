@@ -296,6 +296,8 @@ public class OrderServiceImpl implements OrderService {
         orderRepository.saveAndFlush(order);
 
         // Persist settlement and release the net seller amount using the order's policy snapshot.
+        // Note: settlements.settle(order) calls walletService.processEarning(...), which already sends
+        // the payout notification & email to the seller.
         settlements.settle(order);
 
         if (notificationService != null) {
@@ -307,17 +309,6 @@ public class OrderServiceImpl implements OrderService {
                     order.getId(),
                     "ORDER",
                     "/buyer/orders/" + order.getId()
-            );
-            notificationService.notifyWithEmail(
-                    order.getSeller(),
-                    "Tiền bán hàng đã về ví!",
-                    "Đơn hàng #" + order.getId() + " đã hoàn tất. Doanh thu bán hàng đã được giải ngân vào ví SecondLife của bạn.",
-                    "ORDER",
-                    order.getId(),
-                    "ORDER",
-                    "/wallet",
-                    "Giải ngân tiền bán hàng đơn #" + order.getId() + " - SecondLife",
-                    "Đơn hàng #" + order.getId() + " đã hoàn tất thành công. Doanh thu bán hàng đã được giải ngân vào ví SecondLife của bạn."
             );
         }
 

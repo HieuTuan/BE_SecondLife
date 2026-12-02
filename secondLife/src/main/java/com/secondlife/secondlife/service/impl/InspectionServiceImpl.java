@@ -1146,7 +1146,7 @@ public class InspectionServiceImpl implements InspectionService {
 
         feeSettlementService.settle(order, InspectionSettlementOutcome.PASSED_PURCHASED,
                 "Buyer confirmed purchase after PASSED inspection");
-        paidOrderService.complete(newOrder, true);
+        paidOrderService.complete(newOrder, true, false);
 
         // Auto-mark seller confirmed since seller consented to inspection and goods are
         // verified

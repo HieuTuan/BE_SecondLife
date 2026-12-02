@@ -49,19 +49,8 @@ public class OrderAutoReleaseServiceImpl implements OrderAutoReleaseService {
         // Recheck after the lock: buyer confirmation, a return or a dispute may have won the race.
         if (order.getStatus() != OrderStatus.DELIVERED || order.getEscrowStatus() != EscrowStatus.HELD
                 || order.getShippingDeliveredAt() == null || order.getShippingDeliveredAt().isAfter(dueCutoff())) return false;
+        // settlements.settle(order) calls walletService.processEarning(...), which already notifies the seller.
         settlements.settle(order);
-        if (notificationService != null && order.getSeller() != null) {
-            String code = order.getId().toString();
-            notificationService.notifyWithEmail(
-                order.getSeller().getId(),
-                "Giải ngân tiền bán hàng #" + code,
-                "Đơn hàng #" + code + " đã hoàn tất 48h tự động giải ngân. Tiền bán hàng đã được chuyển vào ví của bạn.",
-                NotificationType.WALLET,
-                order.getId(),
-                "ORDER",
-                "/wallet"
-            );
-        }
         return true;
     }
 }

@@ -30,6 +30,12 @@ public class PaidOrderServiceImpl implements PaidOrderService {
     private final UserRepository userRepository;
     @Transactional(propagation=Propagation.MANDATORY)
     public void complete(Order order,boolean useWallet) {
+        complete(order, useWallet, true);
+    }
+
+    @Override
+    @Transactional(propagation=Propagation.MANDATORY)
+    public void complete(Order order,boolean useWallet,boolean sendNotifications) {
         var post=order.getPost(); var buyer=order.getBuyer(); UUID buyerId=buyer.getId();
         var finalPrice=order.getFinalPrice(); var negotiation=order.getNegotiation();
         order.setStatus(OrderStatus.PROCESSING); order.setEscrowStatus(EscrowStatus.HELD);
@@ -48,7 +54,7 @@ public class PaidOrderServiceImpl implements PaidOrderService {
             negotiationRepository.save(negotiation);
         }
 
-        if (notificationService != null) {
+        if (sendNotifications && notificationService != null) {
             notificationService.notifyWithEmail(
                     buyer,
                     "Đặt hàng thành công",
@@ -71,9 +77,6 @@ public class PaidOrderServiceImpl implements PaidOrderService {
                     "Thông báo đơn hàng mới #" + order.getId() + " - SecondLife",
                     "Bạn vừa nhận được đơn hàng mới #" + order.getId() + " cho sản phẩm '" + post.getTitle() + "'. Vui lòng truy cập hệ thống để chuẩn bị và xác nhận đơn hàng."
             );
-        }
-
-        if (notificationService != null) {
             for (UUID staffId : userRepository.findActiveOrderReviewStaffIds()) {
                 notificationService.notify(staffId,"Đơn hàng mới chờ SELLER xác nhận",
                     "Đơn hàng #"+order.getId()+" đã thanh toán, chờ người bán xác nhận trước "+order.getConfirmationDeadline(),
