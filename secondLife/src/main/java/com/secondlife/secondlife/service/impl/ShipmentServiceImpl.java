@@ -34,6 +34,7 @@ import com.secondlife.secondlife.repository.OrderRepository;
 import com.secondlife.secondlife.repository.ShipmentEventRepository;
 import com.secondlife.secondlife.repository.ShipmentRepository;
 import com.secondlife.secondlife.repository.ShippingQuoteRepository;
+import com.secondlife.secondlife.service.AdminLalamoveExpenseService;
 import com.secondlife.secondlife.service.ListingFingerprint;
 import com.secondlife.secondlife.service.ListingPublicationService;
 import com.secondlife.secondlife.service.InspectionCenterProfileService;
@@ -50,6 +51,8 @@ import com.secondlife.secondlife.service.SystemWalletService;
 import com.secondlife.secondlife.service.WalletService;
 
 import jakarta.persistence.LockModeType;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -74,6 +77,8 @@ import java.util.UUID;
 
 @Service("shipmentService")
 public class ShipmentServiceImpl implements ShipmentService {
+    private static final Logger log = LoggerFactory.getLogger(ShipmentServiceImpl.class);
+
     private final ShipmentMapper shipmentMapper;
     private final OrderDisputeService disputes;
     private final ReturnShippingFeeService returnShippingFees;
@@ -99,6 +104,7 @@ public class ShipmentServiceImpl implements ShipmentService {
     private final InspectionFeeSettlementService inspectionFeeSettlement;
     private final ListingPublicationService publication;
     private final boolean cashShippingSimulationEnabled;
+    private final AdminLalamoveExpenseService adminLalamoveExpenseService;
 
     public ShipmentServiceImpl(ShipmentRepository shipments, ShipmentEventRepository events, OrderRepository orders,
                            InspectionOrderRepository inspections, ShippingQuoteRepository quotes, ShippingQuoteService quoteService,
@@ -107,7 +113,22 @@ public class ShipmentServiceImpl implements ShipmentService {
                            SystemWalletService systemWallet, SellerReputationService reputation, ListingFingerprint listingFingerprint, ShipmentMapper shipmentMapper, OrderDisputeService disputes, ReturnShippingFeeService returnShippingFees,
                            InspectionCenterProfileService centerProfiles, InspectionShippingQuoteService inspectionShipping,
                            InspectionFeeSettlementService inspectionFeeSettlement) {
-        this(shipments, events, orders, inspections, quotes, quoteService, geocoding, provider, mapper, wallets, transactions, systemWallet, reputation, null, null, listingFingerprint, shipmentMapper, disputes, returnShippingFees, centerProfiles, inspectionShipping, inspectionFeeSettlement, null, false);
+        this(shipments, events, orders, inspections, quotes, quoteService, geocoding, provider, mapper, wallets, transactions, systemWallet, reputation, null, null, listingFingerprint, shipmentMapper, disputes, returnShippingFees, centerProfiles, inspectionShipping, inspectionFeeSettlement, null, false, null);
+    }
+
+    public ShipmentServiceImpl(ShipmentRepository shipments, ShipmentEventRepository events, OrderRepository orders,
+                           InspectionOrderRepository inspections, ShippingQuoteRepository quotes, ShippingQuoteService quoteService,
+                           ReverseGeocodingService geocoding, ShippingProvider provider, ObjectMapper mapper,
+                           WalletService wallets, PlatformTransactionManager transactions,
+                           SystemWalletService systemWallet, SellerReputationService reputation,
+                           NotificationService notificationService,
+                           InspectionSealLogRepository sealLogs,
+                           ListingFingerprint listingFingerprint, ShipmentMapper shipmentMapper, OrderDisputeService disputes, ReturnShippingFeeService returnShippingFees,
+                           InspectionCenterProfileService centerProfiles, InspectionShippingQuoteService inspectionShipping,
+                           InspectionFeeSettlementService inspectionFeeSettlement,
+                           ListingPublicationService publication,
+                           boolean cashShippingSimulationEnabled) {
+        this(shipments, events, orders, inspections, quotes, quoteService, geocoding, provider, mapper, wallets, transactions, systemWallet, reputation, notificationService, sealLogs, listingFingerprint, shipmentMapper, disputes, returnShippingFees, centerProfiles, inspectionShipping, inspectionFeeSettlement, publication, cashShippingSimulationEnabled, null);
     }
 
     @Autowired
@@ -122,7 +143,8 @@ public class ShipmentServiceImpl implements ShipmentService {
                            InspectionCenterProfileService centerProfiles, InspectionShippingQuoteService inspectionShipping,
                            InspectionFeeSettlementService inspectionFeeSettlement,
                            ListingPublicationService publication,
-                           @Value("${app.inspection.cash-shipping-simulation-enabled:false}") boolean cashShippingSimulationEnabled) {
+                           @Value("${app.inspection.cash-shipping-simulation-enabled:false}") boolean cashShippingSimulationEnabled,
+                           @Autowired(required = false) AdminLalamoveExpenseService adminLalamoveExpenseService) {
         this.shipmentMapper = shipmentMapper;
         this.disputes = Objects.requireNonNull(disputes, "OrderDisputeService is required");
         this.returnShippingFees = Objects.requireNonNull(returnShippingFees, "ReturnShippingFeeService is required");
@@ -147,6 +169,7 @@ public class ShipmentServiceImpl implements ShipmentService {
         this.inspectionFeeSettlement = inspectionFeeSettlement;
         this.publication = publication;
         this.cashShippingSimulationEnabled = cashShippingSimulationEnabled;
+        this.adminLalamoveExpenseService = adminLalamoveExpenseService;
         this.listingFingerprint = listingFingerprint;
     }
 
@@ -1079,7 +1102,22 @@ public class ShipmentServiceImpl implements ShipmentService {
         var shipment=shipments.findById(id).orElseThrow(() -> new NotFoundException("Shipment not found")); requireRead(actor,staff,shipment);
         var data=mapper.createObjectNode(); data.put("shipmentId",id.toString()); data.put("provider",shipment.getProvider());
         data.put("orderCode",shipment.getOrderCode()); data.put("status",shipment.getStatus()); data.put("providerStatus",shipment.getProviderStatus());
-        data.put("shareLink",shipment.getShareLink()); data.put("driverId",shipment.getDriverId()); data.put("locationStatus","UNAVAILABLE"); data.putNull("driver");
+        data.put("shareLink",shipment.getShareLink()); data.put("trackingUrl",shipment.getShareLink()); data.put("driverId",shipment.getDriverId());
+        data.put("leg",shipment.getLeg());
+        if (shipment.getOrderId()!=null) data.put("orderId",shipment.getOrderId().toString());
+        if (shipment.getInspectionOrderId()!=null) data.put("inspectionOrderId",shipment.getInspectionOrderId().toString());
+        if (shipment.getQuotedFee()!=null) data.put("quotedFee",shipment.getQuotedFee());
+        if (shipment.getActualFee()!=null) data.put("actualFee",shipment.getActualFee());
+        if (shipment.getExpectedDeliveryTime()!=null) data.put("expectedDeliveryTime",shipment.getExpectedDeliveryTime().toString());
+        if (shipment.getDeliveredAt()!=null) data.put("deliveredAt",shipment.getDeliveredAt().toString());
+        if (shipment.getUpdatedAt()!=null) data.put("updatedAt",shipment.getUpdatedAt().toString());
+        data.put("podUrl",shipment.getPodUrl());
+        data.put("proofOfDeliveryStatus",shipment.getProofOfDeliveryStatus());
+        if (shipment.getProofOfDeliveryAt()!=null) data.put("proofOfDeliveryAt",shipment.getProofOfDeliveryAt().toString());
+        data.put("lastError",shipment.getLastError());
+        data.put("senderName",shipment.getSenderName()); data.put("senderPhone",shipment.getSenderPhone()); data.put("senderAddress",shipment.getSenderAddress());
+        data.put("receiverName",shipment.getReceiverName()); data.put("receiverPhone",shipment.getReceiverPhone()); data.put("receiverAddress",shipment.getReceiverAddress());
+        data.put("locationStatus","UNAVAILABLE"); data.putNull("driver");
         if ("LALAMOVE".equals(shipment.getProvider()) && shipment.getOrderCode()!=null && shipment.getDriverId()!=null && !shipment.getDriverId().isBlank()
                 && Set.of("ON_GOING","PICKED_UP").contains(shipment.getProviderStatus())) {
             try {
@@ -1248,6 +1286,17 @@ public class ShipmentServiceImpl implements ShipmentService {
             if (shipment.getBuyerId() != null && !shipment.getBuyerId().equals(shipment.getSellerId())) {
                 notificationService.notifyInApp(shipment.getBuyerId(), "Vận đơn đã giao thành công", message,
                         NotificationType.SHIPPING, shipment.getId(), "SHIPMENT", "/buyer/orders");
+            }
+        }
+        if ("DELIVERED".equals(shipment.getStatus())
+                && "LALAMOVE".equalsIgnoreCase(shipment.getProvider())
+                && adminLalamoveExpenseService != null) {
+            try {
+                shipments.save(shipment);
+                adminLalamoveExpenseService.recordAutoPerTripPaymentIfAbsent(shipment.getId());
+            } catch (RuntimeException ex) {
+                log.warn("Failed to auto-record Lalamove PER_TRIP payment for shipment {}: {}",
+                        shipment.getId(), ex.getMessage());
             }
         }
     }

@@ -116,7 +116,7 @@ class PackageArchitectureTest {
     @Test
     void sourceTreeFollowsTheApprovedLayeredLayout() throws IOException {
         Path source = Path.of("src/main/java", ROOT.replace('.', '/'));
-        var allowed = java.util.Set.of("controller", "dto", "entity", "repository", "mapper",
+        var allowed = java.util.Set.of("controller", "dto", "entity", "event", "repository", "mapper",
                 "service", "integration", "scheduler", "seeder", "config", "security",
                 "exception", "enums", "common");
         var violations = new ArrayList<String>();

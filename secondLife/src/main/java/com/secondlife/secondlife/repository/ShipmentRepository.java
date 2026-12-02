@@ -7,7 +7,9 @@ import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import jakarta.persistence.LockModeType;
+import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
@@ -74,5 +76,39 @@ public interface ShipmentRepository extends JpaRepository<Shipment,UUID>, Refres
               and s.status not in ('DELIVERED', 'COMPLETED', 'CANCELLED', 'CANCELED', 'FAILED', 'REJECTED', 'EXPIRED')
             """)
     boolean hasInFlightSellerShipment(@Param("sellerId") UUID sellerId);
+
+    @Query("""
+            SELECT COALESCE(SUM(COALESCE(s.actualFee, s.quotedFee, 0)), 0)
+            FROM Shipment s
+            WHERE UPPER(s.provider) = 'LALAMOVE'
+              AND s.cashPayerId IS NULL
+              AND s.status NOT IN ('CANCELLED', 'CANCELED', 'FAILED', 'REJECTED', 'EXPIRED')
+              AND s.createdAt >= :from
+              AND s.createdAt < :to
+            """)
+    BigDecimal sumLalamoveEffectiveFeeInRange(@Param("from") Instant from, @Param("to") Instant to);
+
+    @Query("""
+            SELECT s
+            FROM Shipment s
+            WHERE UPPER(s.provider) = 'LALAMOVE'
+              AND s.cashPayerId IS NULL
+              AND s.status NOT IN ('CANCELLED', 'CANCELED', 'FAILED', 'REJECTED', 'EXPIRED')
+              AND (:status IS NULL OR :status = '' OR UPPER(s.status) = UPPER(:status))
+              AND (:leg IS NULL OR :leg = '' OR UPPER(s.leg) = UPPER(:leg))
+              AND (:q IS NULL OR :q = ''
+                   OR LOWER(COALESCE(s.orderCode, '')) LIKE LOWER(CONCAT('%', :q, '%'))
+                   OR LOWER(COALESCE(s.clientOrderCode, '')) LIKE LOWER(CONCAT('%', :q, '%'))
+                   OR LOWER(CAST(s.orderId AS string)) LIKE LOWER(CONCAT('%', :q, '%')))
+              AND s.createdAt >= :from
+              AND s.createdAt < :to
+            ORDER BY s.createdAt DESC, s.id DESC
+            """)
+    Page<Shipment> searchLalamoveShipments(@Param("status") String status,
+                                           @Param("leg") String leg,
+                                           @Param("q") String q,
+                                           @Param("from") Instant from,
+                                           @Param("to") Instant to,
+                                           Pageable pageable);
 
 }

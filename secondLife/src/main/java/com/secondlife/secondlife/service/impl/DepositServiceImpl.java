@@ -12,6 +12,7 @@ import com.secondlife.secondlife.mapper.WalletMapper;
 import com.secondlife.secondlife.repository.DepositRequestRepository;
 import com.secondlife.secondlife.repository.UserRepository;
 import com.secondlife.secondlife.service.DepositService;
+import com.secondlife.secondlife.service.FundSourceService;
 import com.secondlife.secondlife.service.OrderBankPaymentService;
 import com.secondlife.secondlife.service.WalletService;
 import lombok.RequiredArgsConstructor;
@@ -21,6 +22,10 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.security.SecureRandom;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.UUID;
 
 @Service
@@ -28,12 +33,16 @@ import java.util.UUID;
 @Slf4j
 public class DepositServiceImpl implements DepositService {
 
+    private static final DateTimeFormatter SEPAY_DATE_FORMAT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+    private static final ZoneId VN_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
+
     private final DepositRequestRepository depositRequestRepository;
     private final UserRepository userRepository;
     private final WalletService walletService;
     private final OrderBankPaymentService bankPayments;
     private final SePayTransferLedger ledger;
     private final WalletMapper walletMapper;
+    private final FundSourceService fundSourceService;
 
     @Value("${app.sepay.bank-account-name}")
     private String bankAccountName;
@@ -93,10 +102,62 @@ public class DepositServiceImpl implements DepositService {
 
         var request=depositRequestRepository.findByIdForUpdate(initial.get().getId()).orElseThrow();
         if(!ledger.claim(webhookDTO,code)) return;
+        User user = request.getUser();
+        fundSourceService.recordSePayInflow(
+                webhookDTO.id(),
+                code,
+                webhookDTO.transferAmount(),
+                webhookDTO.accountNumber(),
+                webhookDTO.referenceCode(),
+                parseSepayOccurredAt(webhookDTO.transactionDate()),
+                request.getId(),
+                null,
+                user != null ? user.getId() : null,
+                resolveUserDisplayName(user),
+                resolveUserPrimaryRole(user)
+        );
         walletService.deposit(request.getUser().getId(),webhookDTO.transferAmount(),request.getId());
         request.setReceivedAmount(request.getReceivedAmount().add(webhookDTO.transferAmount()));
         request.setWalletCreditedAmount(request.getWalletCreditedAmount().add(webhookDTO.transferAmount()));
         request.setStatus(DepositStatus.COMPLETED);request.setSepayTransactionId(webhookDTO.id());
         depositRequestRepository.save(request);
+    }
+
+    private Instant parseSepayOccurredAt(String transactionDate) {
+        if (transactionDate == null || transactionDate.isBlank()) {
+            return Instant.now();
+        }
+        String trimmed = transactionDate.trim();
+        try {
+            return Instant.parse(trimmed);
+        } catch (Exception ignored) {
+            try {
+                return LocalDateTime.parse(trimmed, SEPAY_DATE_FORMAT).atZone(VN_ZONE).toInstant();
+            } catch (Exception ignoredAgain) {
+                return Instant.now();
+            }
+        }
+    }
+
+    private String resolveUserDisplayName(User user) {
+        if (user == null) {
+            return null;
+        }
+        if (user.getProfile() != null && user.getProfile().getFullName() != null
+                && !user.getProfile().getFullName().isBlank()) {
+            return user.getProfile().getFullName().trim();
+        }
+        return user.getEmail();
+    }
+
+    private String resolveUserPrimaryRole(User user) {
+        if (user == null) {
+            return null;
+        }
+        if (user.hasRole("INSPECTION_CENTER")) return "INSPECTION_CENTER";
+        if (user.hasRole("INSPECTOR")) return "INSPECTOR";
+        if (user.hasRole("SELLER")) return "SELLER";
+        if (user.hasRole("BUYER")) return "BUYER";
+        return "UNKNOWN";
     }
 }

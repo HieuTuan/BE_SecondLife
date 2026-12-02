@@ -1,5 +1,6 @@
 package com.secondlife.secondlife.entity;
 
+import com.secondlife.secondlife.event.ResourceChanged;
 import jakarta.persistence.CollectionTable;
 import jakarta.persistence.Column;
 import jakarta.persistence.ElementCollection;

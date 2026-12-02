@@ -19,6 +19,7 @@ import com.secondlife.secondlife.repository.DepositRequestRepository;
 import com.secondlife.secondlife.repository.NegotiationRepository;
 import com.secondlife.secondlife.repository.OrderRepository;
 import com.secondlife.secondlife.repository.PostRepository;
+import com.secondlife.secondlife.service.FundSourceService;
 import com.secondlife.secondlife.service.OrderBankPaymentService;
 import com.secondlife.secondlife.service.PaidOrderService;
 import com.secondlife.secondlife.service.WalletService;
@@ -35,6 +36,10 @@ import java.math.BigDecimal;
 import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -42,6 +47,9 @@ import java.util.UUID;
 
 @Service("orderBankPaymentService")
 public class OrderBankPaymentServiceImpl implements OrderBankPaymentService {
+    private static final DateTimeFormatter SEPAY_DATE_FORMAT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+    private static final ZoneId VN_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
+
     private final OrderMapper orderMapper;
 
     private final OrderRepository orders;
@@ -51,12 +59,14 @@ public class OrderBankPaymentServiceImpl implements OrderBankPaymentService {
     private final PaidOrderService paidOrders;
     private final WalletService wallets;
     private final SePayTransferLedger ledger;
+    private final FundSourceService fundSourceService;
     private final OrderBankTransferProperties properties;
     private final Clock clock;
     private final String bankAccountName,bankAccountNumber,bankName;
     private final SecureRandom random=new SecureRandom();
     public OrderBankPaymentServiceImpl(OrderRepository orders,PostRepository posts,NegotiationRepository negotiations,
             DepositRequestRepository requests,PaidOrderService paidOrders,WalletService wallets,SePayTransferLedger ledger,
+            FundSourceService fundSourceService,
             OrderBankTransferProperties properties,@Qualifier("bankPaymentClock") Clock clock,
             @Value("${app.sepay.bank-account-name}") String bankAccountName,
             @Value("${app.sepay.bank-account-number}") String bankAccountNumber,
@@ -64,7 +74,7 @@ public class OrderBankPaymentServiceImpl implements OrderBankPaymentService {
         this.orderMapper = orderMapper;
 
         this.orders=orders;this.posts=posts;this.negotiations=negotiations;this.requests=requests;this.paidOrders=paidOrders;
-        this.wallets=wallets;this.ledger=ledger;this.properties=properties;this.clock=clock;
+        this.wallets=wallets;this.ledger=ledger;this.fundSourceService=fundSourceService;this.properties=properties;this.clock=clock;
         this.bankAccountName=bankAccountName;this.bankAccountNumber=bankAccountNumber;this.bankName=bankName;
     }
     @Transactional(propagation=Propagation.MANDATORY)
@@ -94,6 +104,24 @@ public class OrderBankPaymentServiceImpl implements OrderBankPaymentService {
         var order=lock(orderId);var request=requests.findByOrderId(orderId).orElseThrow();
         if(!request.getCode().equals(code)) throw new BadRequestException("Payment reference does not match this order");
         if(!ledger.claim(event,code)) return;
+        var buyer = order.getBuyer();
+        String buyerName = buyer != null && buyer.getProfile() != null && buyer.getProfile().getFullName() != null
+                && !buyer.getProfile().getFullName().isBlank()
+                ? buyer.getProfile().getFullName().trim()
+                : (buyer != null ? buyer.getEmail() : null);
+        fundSourceService.recordSePayInflow(
+                event.id(),
+                code,
+                event.transferAmount(),
+                event.accountNumber(),
+                event.referenceCode(),
+                parseSepayOccurredAt(event.transactionDate()),
+                request.getId(),
+                order.getId(),
+                buyer != null ? buyer.getId() : null,
+                buyerName,
+                "BUYER"
+        );
         request.setReceivedAmount(request.getReceivedAmount().add(event.transferAmount()));
         if(order.getStatus()==OrderStatus.PENDING_PAYMENT && order.getPaidAt()==null) {
             if(!clock.instant().isBefore(request.getExpiresAt()) || !"PAYMENT_PENDING".equals(order.getPost().getStatus())) {
@@ -182,5 +210,21 @@ public class OrderBankPaymentServiceImpl implements OrderBankPaymentService {
         var remaining=("PENDING".equals(status)||"PARTIALLY_PAID".equals(status))?
             r.getAmount().subtract(r.getReceivedAmount()).max(BigDecimal.ZERO):BigDecimal.ZERO;
         return orderMapper.toBankPaymentResponse(order, r, status, remaining, bankAccountName, bankAccountNumber, bankName);
+    }
+
+    private Instant parseSepayOccurredAt(String transactionDate) {
+        if (transactionDate == null || transactionDate.isBlank()) {
+            return clock.instant();
+        }
+        String trimmed = transactionDate.trim();
+        try {
+            return Instant.parse(trimmed);
+        } catch (Exception ignored) {
+            try {
+                return LocalDateTime.parse(trimmed, SEPAY_DATE_FORMAT).atZone(VN_ZONE).toInstant();
+            } catch (Exception ignoredAgain) {
+                return clock.instant();
+            }
+        }
     }
 }

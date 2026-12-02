@@ -1,0 +1,65 @@
+package com.secondlife.secondlife.dto.response;
+
+import com.secondlife.secondlife.enums.FundFlowDirection;
+import com.secondlife.secondlife.enums.FundReconciliationStatus;
+import com.secondlife.secondlife.enums.FundSourceTransactionType;
+import com.secondlife.secondlife.enums.FundTransactionStatus;
+import com.secondlife.secondlife.enums.FundTransferStatus;
+
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.util.List;
+import java.util.UUID;
+
+public record FundSourceTransactionResponse(
+        UUID id,
+        String transactionCode,
+        FundFlowDirection direction,
+        FundSourceTransactionType transactionType,
+        String referenceType,
+        UUID referenceId,
+        String referenceCode,
+        UUID withdrawalId,
+        UUID walletTransactionId,
+        UUID sourceAccountId,
+        String sourceAccountCode,
+        String sourceBankName,
+        String sourceAccountNumberMasked,
+        String sourceAccountHolder,
+        String destinationBankCode,
+        String destinationBankName,
+        String destinationAccountNumberMasked,
+        String destinationAccountNumber,
+        String destinationAccountHolder,
+        BigDecimal amount,
+        String currency,
+        String externalBankReference,
+        String transferDescription,
+        UUID relatedUserId,
+        String relatedUserName,
+        String relatedUserRole,
+        UUID acceptedByStaffId,
+        String acceptedByStaffName,
+        UUID evidenceUploadedByStaffId,
+        String evidenceUploadedByStaffName,
+        UUID confirmedByStaffId,
+        String confirmedByStaffName,
+        String evidenceUrl,
+        FundTransferStatus transferStatus,
+        FundTransactionStatus transactionStatus,
+        FundReconciliationStatus reconciliationStatus,
+        UUID reconciledBy,
+        String reconciledByName,
+        Instant reconciledAt,
+        String reconciliationNote,
+        Instant transferredAt,
+        Instant createdAt,
+        List<FundSourceTransactionHistoryResponse> history,
+        Instant occurredAt,
+        Long sepayTransactionId,
+        UUID depositRequestId,
+        UUID orderId,
+        UUID shipmentId,
+        UUID lalamovePaymentId
+) {
+}

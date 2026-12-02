@@ -25,7 +25,7 @@ import java.util.UUID;
 @RestController
 @RequestMapping("/api/v1/admin/system-wallet")
 @RequiredArgsConstructor
-@PreAuthorize("hasAnyRole('ADMIN', 'STAFF') or hasAuthority('ADMIN_COMMISSION_MANAGE')")
+@PreAuthorize("hasRole('ADMIN') or (hasRole('STAFF') and (hasAuthority('STAFF_PAYOUT_REVIEW') or hasAuthority('STAFF_DISPUTE_REVIEW')))")
 @Tag(name = "Admin - System Wallet", description = "Order escrow, collected shipping fees and earned commission in VND")
 public class AdminSystemWalletController {
     private final SystemWalletService wallets;

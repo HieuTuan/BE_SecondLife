@@ -14,6 +14,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.Locale;
 import java.util.Map;
 
 @RestController
@@ -41,11 +42,16 @@ public class SePayWebhookController {
             return ResponseEntity.status(401).body(Map.of("success", false));
         }
         
-        String receivedToken = authorization.replace("Bearer ", "")
-                                            .replace("Apikey ", "")
-                                            .replace("Bearer", "")
-                                            .replace("Apikey", "")
-                                            .trim();
+        String trimmedAuth = authorization.trim();
+        String lowerAuth = trimmedAuth.toLowerCase(Locale.ROOT);
+        String receivedToken;
+        if (lowerAuth.startsWith("bearer ")) {
+            receivedToken = trimmedAuth.substring("bearer ".length()).trim();
+        } else if (lowerAuth.startsWith("apikey ")) {
+            receivedToken = trimmedAuth.substring("apikey ".length()).trim();
+        } else {
+            receivedToken = trimmedAuth;
+        }
         
         if (expectedToken.isBlank() || !MessageDigest.isEqual(receivedToken.getBytes(StandardCharsets.UTF_8), expectedToken.getBytes(StandardCharsets.UTF_8))) {
             log.warn("Invalid SePay webhook authorization");

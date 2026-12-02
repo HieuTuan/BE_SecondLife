@@ -163,6 +163,13 @@ public class ChatServiceImpl implements ChatService {
             }
             offer.payload().put("status", state.getStatus().name());
             offer.payload().put("price", state.getOfferedPrice());
+            if (state.getProposedByRole() != null) {
+                offer.payload().put("senderRole",
+                        "SELLER".equalsIgnoreCase(state.getProposedByRole()) ? "seller" : "buyer");
+            }
+            if (state.getExpiredAt() != null) {
+                offer.payload().put("expiredAt", state.getExpiredAt().toString());
+            }
             contents.put(offer.message().getId(), SYSTEM_PREFIX + " " + objectMapper.writeValueAsString(offer.payload()));
         }
         return contents;

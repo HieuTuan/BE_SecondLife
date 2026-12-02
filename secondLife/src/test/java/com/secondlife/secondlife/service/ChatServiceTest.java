@@ -261,6 +261,33 @@ class ChatServiceTest {
                 chatService.getMessages(room.getId(), room.getBuyer().getId()).getFirst().messageContent());
     }
 
+    @Test
+    void offerOverlayPreservesSenderRoleAndExpiredAtFromDb() {
+        var room = room("ACTIVE");
+        var negotiationId = UUID.randomUUID();
+        var message = acceptedOffer(room, negotiationId);
+        Instant expiredAt = Instant.parse("2026-12-04T10:00:00Z");
+
+        var current = mock(NegotiationRepository.ChatOfferState.class);
+        when(current.getId()).thenReturn(negotiationId);
+        when(current.getPostId()).thenReturn(room.getPost().getId());
+        when(current.getBuyerId()).thenReturn(room.getBuyer().getId());
+        when(current.getOfferedPrice()).thenReturn(new BigDecimal("1200000"));
+        when(current.getStatus()).thenReturn(NegotiationStatus.PENDING);
+        when(current.getProposedByRole()).thenReturn("SELLER");
+        when(current.getExpiredAt()).thenReturn(expiredAt);
+
+        when(negotiations.findChatOfferStates(Set.of(negotiationId))).thenReturn(List.of(current));
+        when(chatRoomRepository.findById(room.getId())).thenReturn(Optional.of(room));
+        when(chatMessageRepository.findByChatRoomIdOrderBySentAtAsc(room.getId())).thenReturn(List.of(message));
+
+        var result = chatService.getMessages(room.getId(), room.getBuyer().getId()).getFirst();
+        assertTrue(result.messageContent().contains("\"status\":\"PENDING\""));
+        assertTrue(result.messageContent().contains("\"price\":1200000"));
+        assertTrue(result.messageContent().contains("\"senderRole\":\"seller\""));
+        assertTrue(result.messageContent().contains("\"expiredAt\":\"2026-12-04T10:00:00Z\""));
+    }
+
     private ChatMessage acceptedOffer(ChatRoom room, UUID negotiationId) {
         var message = new ChatMessage();
         message.setId(UUID.randomUUID());

@@ -9,6 +9,7 @@ import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
+import java.math.BigDecimal;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -40,4 +41,11 @@ public interface WalletWithdrawalRepository extends JpaRepository<WalletWithdraw
     java.util.List<UUID> lockDueReminderIds();
 
     Page<WalletWithdrawal> findAllByOrderByCreatedAtDesc(Pageable pageable);
+
+    @Query("""
+            SELECT COALESCE(SUM(w.amount), 0)
+            FROM WalletWithdrawal w
+            WHERE w.status IN ('PENDING', 'PROCESSING', 'TRANSFER_FAILED')
+            """)
+    BigDecimal sumPendingLiability();
 }

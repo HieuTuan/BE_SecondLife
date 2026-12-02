@@ -1,6 +1,7 @@
 package com.secondlife.secondlife.repository;
 
 import com.secondlife.secondlife.entity.SystemWalletTransaction;
+import com.secondlife.secondlife.enums.SystemWalletTransactionType;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -8,6 +9,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
 import java.util.UUID;
@@ -104,4 +106,33 @@ public interface SystemWalletTransactionRepository extends JpaRepository<SystemW
         BigDecimal getHeld();
         BigDecimal getShipping();
     }
+
+    List<SystemWalletTransaction> findByOrderIdOrderByCreatedAtAsc(UUID orderId);
+
+    @Query("""
+            SELECT COALESCE(SUM(t.revenueDelta), 0)
+            FROM SystemWalletTransaction t
+            WHERE t.type = :type
+              AND t.createdAt >= :from
+              AND t.createdAt < :to
+            """)
+    BigDecimal sumRevenueDeltaByTypeInRange(@Param("type") SystemWalletTransactionType type,
+                                            @Param("from") Instant from,
+                                            @Param("to") Instant to);
+
+    @Query("""
+            SELECT t
+            FROM SystemWalletTransaction t
+            WHERE t.type = :type
+              AND t.revenueDelta > 0
+              AND t.createdAt >= :from
+              AND t.createdAt < :to
+            ORDER BY t.createdAt DESC
+            """)
+    List<SystemWalletTransaction> findRevenueEventsByTypeInRange(@Param("type") SystemWalletTransactionType type,
+                                                                 @Param("from") Instant from,
+                                                                 @Param("to") Instant to);
+
+    @Query("SELECT COALESCE(SUM(t.unfundedExpense), 0) FROM SystemWalletTransaction t WHERE t.unfundedExpense > 0")
+    BigDecimal sumTotalUnfundedExpense();
 }

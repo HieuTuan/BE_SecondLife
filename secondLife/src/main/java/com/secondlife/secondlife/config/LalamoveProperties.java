@@ -30,6 +30,7 @@ public class LalamoveProperties {
     @Min(1000) @Max(30000) private int timeoutMs;
     @Positive @Max(4 * 1024 * 1024) private int maxResponseCharacters;
     @Min(0) private int webhookMaxFutureSkewSeconds;
+    private boolean autoRecordPerTripPayment = true;
 
     public boolean isSandbox() {
         if (baseUrl == null) return false;

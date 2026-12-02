@@ -7,6 +7,7 @@ import com.secondlife.secondlife.enums.InspectionComplexityLevel;
 import com.secondlife.secondlife.enums.InspectionFeePayer;
 import com.secondlife.secondlife.enums.InspectionOrderType;
 import com.secondlife.secondlife.enums.InspectionScope;
+import com.secondlife.secondlife.event.ResourceChanged;
 
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;

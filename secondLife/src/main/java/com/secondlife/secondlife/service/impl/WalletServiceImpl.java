@@ -3,6 +3,7 @@ package com.secondlife.secondlife.service.impl;
 import com.secondlife.secondlife.dto.request.BankAccountRequest;
 import com.secondlife.secondlife.dto.request.WalletWithdrawalRequest;
 import com.secondlife.secondlife.dto.request.WalletWithdrawalReviewRequest;
+import com.secondlife.secondlife.dto.response.FundSourceTransactionResponse;
 import com.secondlife.secondlife.dto.response.WalletWithdrawalResponse;
 import com.secondlife.secondlife.entity.User;
 import com.secondlife.secondlife.entity.UserWallet;
@@ -15,6 +16,7 @@ import com.secondlife.secondlife.enums.WalletTransactionType;
 import com.secondlife.secondlife.enums.WalletTransactionReferenceType;
 import com.secondlife.secondlife.exception.BadRequestException;
 import com.secondlife.secondlife.exception.ConflictException;
+import com.secondlife.secondlife.exception.ForbiddenException;
 import com.secondlife.secondlife.exception.NotFoundException;
 import com.secondlife.secondlife.mapper.WalletMapper;
 import com.secondlife.secondlife.repository.UserRepository;
@@ -22,6 +24,7 @@ import com.secondlife.secondlife.repository.UserWalletRepository;
 import com.secondlife.secondlife.repository.WalletTransactionRepository;
 import com.secondlife.secondlife.repository.WalletWithdrawalRepository;
 import com.secondlife.secondlife.repository.WalletWithdrawalStatusHistoryRepository;
+import com.secondlife.secondlife.service.FundSourceService;
 import com.secondlife.secondlife.service.NotificationService;
 import com.secondlife.secondlife.service.ProfileBankAccountService;
 import com.secondlife.secondlife.service.WalletService;
@@ -35,13 +38,17 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.multipart.MultipartFile;
 
+import java.io.IOException;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Instant;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
-import org.springframework.web.multipart.MultipartFile;
-import java.io.IOException;
 
 @Service
 public class WalletServiceImpl implements WalletService {
@@ -68,6 +75,7 @@ public class WalletServiceImpl implements WalletService {
     private final WalletWithdrawalStatusHistoryRepository withdrawalHistoryRepository;
     private final ReportEvidenceStorage reportEvidenceStorage;
     private final ProfileBankAccountService bankAccounts;
+    private final FundSourceService fundSourceService;
     @Value("${app.wallet.withdrawal.bank-warning.version:withdrawal-bank-warning-v1}")
     private String bankWarningVersion = "withdrawal-bank-warning-v1";
     @Value("${app.wallet.withdrawal.max-pending:3}")
@@ -78,14 +86,14 @@ public class WalletServiceImpl implements WalletService {
     public WalletServiceImpl(UserWalletRepository userWalletRepository,
                              WalletTransactionRepository walletTransactionRepository,
                              UserRepository userRepository, WalletMapper walletMapper) {
-        this(userWalletRepository, walletTransactionRepository, userRepository, null, null, null, null, null, walletMapper);
+        this(userWalletRepository, walletTransactionRepository, userRepository, null, null, null, null, null, null, walletMapper);
     }
 
     public WalletServiceImpl(UserWalletRepository userWalletRepository,
                              WalletTransactionRepository walletTransactionRepository,
                              UserRepository userRepository,
                              NotificationService notificationService, WalletMapper walletMapper) {
-        this(userWalletRepository, walletTransactionRepository, userRepository, notificationService, null, null, null, null, walletMapper);
+        this(userWalletRepository, walletTransactionRepository, userRepository, notificationService, null, null, null, null, null, walletMapper);
     }
 
     public WalletServiceImpl(UserWalletRepository userWalletRepository,
@@ -95,7 +103,21 @@ public class WalletServiceImpl implements WalletService {
                              WalletWithdrawalRepository walletWithdrawalRepository,
                              WalletMapper walletMapper) {
         this(userWalletRepository, walletTransactionRepository, userRepository, notificationService,
-                walletWithdrawalRepository, null, null, null, walletMapper);
+                walletWithdrawalRepository, null, null, null, null, walletMapper);
+    }
+
+    public WalletServiceImpl(UserWalletRepository userWalletRepository,
+                             WalletTransactionRepository walletTransactionRepository,
+                             UserRepository userRepository,
+                             NotificationService notificationService,
+                             WalletWithdrawalRepository walletWithdrawalRepository,
+                             WalletWithdrawalStatusHistoryRepository withdrawalHistoryRepository,
+                             ReportEvidenceStorage reportEvidenceStorage,
+                             ProfileBankAccountService bankAccounts,
+                             WalletMapper walletMapper) {
+        this(userWalletRepository, walletTransactionRepository, userRepository, notificationService,
+                walletWithdrawalRepository, withdrawalHistoryRepository, reportEvidenceStorage,
+                bankAccounts, null, walletMapper);
     }
 
     @Autowired
@@ -107,6 +129,7 @@ public class WalletServiceImpl implements WalletService {
                              @Autowired(required = false) WalletWithdrawalStatusHistoryRepository withdrawalHistoryRepository,
                              @Autowired(required = false) ReportEvidenceStorage reportEvidenceStorage,
                              ProfileBankAccountService bankAccounts,
+                             @Autowired(required = false) FundSourceService fundSourceService,
                              WalletMapper walletMapper) {
         this.walletMapper = walletMapper;
 
@@ -118,6 +141,7 @@ public class WalletServiceImpl implements WalletService {
         this.withdrawalHistoryRepository = withdrawalHistoryRepository;
         this.reportEvidenceStorage = reportEvidenceStorage;
         this.bankAccounts = bankAccounts;
+        this.fundSourceService = fundSourceService;
     }
 
     @Override
@@ -490,6 +514,9 @@ public class WalletServiceImpl implements WalletService {
 
         User admin = userRepository.findById(adminId)
                 .orElseThrow(() -> new NotFoundException("Admin user not found"));
+        if (withdrawal.getUser() != null && withdrawal.getUser().getId().equals(adminId)) {
+            throw new ForbiddenException("Không được tự xử lý yêu cầu rút tiền của chính mình");
+        }
         String action = request.action().trim().toUpperCase();
         String oldStatus = withdrawal.getStatus();
         Instant now = Instant.now();
@@ -541,6 +568,17 @@ public class WalletServiceImpl implements WalletService {
                 withdrawal.setTransferredBy(admin); withdrawal.setTransferredAt(now);
                 withdrawal.setNotificationAt(now); withdrawal.setDisputeDeadline(now.plusSeconds(48L * 60 * 60));
                 withdrawal.setReviewedBy(admin); withdrawal.setReviewedAt(now); withdrawal.setStatus("TRANSFERRED_AWAITING_REVIEW");
+                if (fundSourceService != null) {
+                    FundSourceTransactionResponse fundTx = fundSourceService.recordWithdrawalTransfer(
+                            withdrawal, request.sourceAccountId(), request.bankTransactionRef(), admin.getId());
+                    withdrawal.setSourceAccountId(fundTx.sourceAccountId());
+                    withdrawal.setBankTransactionRef(fundTx.externalBankReference());
+                } else {
+                    withdrawal.setSourceAccountId(request.sourceAccountId());
+                    if (request.bankTransactionRef() != null && !request.bankTransactionRef().isBlank()) {
+                        withdrawal.setBankTransactionRef(request.bankTransactionRef().trim());
+                    }
+                }
             }
             case "REJECT", "CANCEL" -> {
                 if (!("PENDING".equals(withdrawal.getStatus()) || "PROCESSING".equals(withdrawal.getStatus()) || "TRANSFER_FAILED".equals(withdrawal.getStatus())))
@@ -582,12 +620,20 @@ public class WalletServiceImpl implements WalletService {
                 withdrawal.setReviewedAt(now);
 
                 if ("RESOLVED_REFUND_TO_WALLET".equals(outcome)) {
+                    if (withdrawal.getTransferredBy() != null
+                            && withdrawal.getTransferredBy().getId().equals(adminId)
+                            && !admin.hasRole("ADMIN")) {
+                        throw new ForbiddenException("Nhân viên đã chuyển khoản không thể tự hoàn tiền về ví cho khiếu nại này");
+                    }
                     UserWallet wallet = getWalletWithLock(withdrawal.getUser().getId());
                     wallet.setBalance(wallet.getBalance().add(withdrawal.getAmount()));
                     saveChangedWallet(wallet);
                     createTransaction(wallet, withdrawal.getAmount(), WalletTransactionType.REFUND, withdrawal.getId(), WalletTransactionReferenceType.WITHDRAWAL);
                     touchedWallet = wallet;
                     withdrawal.setStatus("DISPUTE_RESOLVED");
+                    if (fundSourceService != null) {
+                        fundSourceService.markWithdrawalRefundedToWallet(withdrawal.getId(), admin.getId(), request.adminNote());
+                    }
                 } else if ("RESOLVED_RETRY_TRANSFER".equals(outcome)) {
                     UserWallet wallet = getWalletWithLock(withdrawal.getUser().getId());
                     wallet.setReservedBalance(zeroIfNull(wallet.getReservedBalance()).add(withdrawal.getAmount()));
@@ -595,6 +641,9 @@ public class WalletServiceImpl implements WalletService {
                     touchedWallet = wallet;
                     clearWithdrawalEvidence(withdrawal);
                     withdrawal.setStatus("TRANSFER_FAILED");
+                    if (fundSourceService != null) {
+                        fundSourceService.cancelWithdrawalTransferForRetry(withdrawal.getId(), adminId, request.adminNote());
+                    }
                 } else {
                     withdrawal.setStatus("DISPUTE_RESOLVED");
                 }
@@ -997,7 +1046,30 @@ public class WalletServiceImpl implements WalletService {
         if (wallet == null && withdrawal != null && withdrawal.getUser() != null && withdrawal.getUser().getId() != null && userWalletRepository != null) {
             wallet = userWalletRepository.findByUserId(withdrawal.getUser().getId()).orElse(null);
         }
-        return walletMapper.toWithdrawalResponse(withdrawal, wallet);
+        WalletWithdrawalResponse base = walletMapper.toWithdrawalResponse(withdrawal, wallet);
+        if (base == null || fundSourceService == null || withdrawal == null || withdrawal.getId() == null) {
+            return base;
+        }
+        FundSourceTransactionResponse fundTx = fundSourceService
+                .getFundTransactionSummariesByWithdrawalIds(List.of(withdrawal.getId()))
+                .get(withdrawal.getId());
+        return applyFundTransactionSummary(base, fundTx);
+    }
+
+    private WalletWithdrawalResponse applyFundTransactionSummary(WalletWithdrawalResponse base,
+                                                                 FundSourceTransactionResponse fundTx) {
+        if (base == null || fundTx == null) {
+            return base;
+        }
+        return base.toBuilder()
+                .sourceAccountId(fundTx.sourceAccountId() != null ? fundTx.sourceAccountId() : base.sourceAccountId())
+                .sourceAccountCode(fundTx.sourceAccountCode())
+                .sourceBankName(fundTx.sourceBankName())
+                .sourceAccountNumberMasked(fundTx.sourceAccountNumberMasked())
+                .bankTransactionRef(fundTx.externalBankReference() != null ? fundTx.externalBankReference() : base.bankTransactionRef())
+                .fundTransactionId(fundTx.id())
+                .reconciliationStatus(fundTx.reconciliationStatus() != null ? fundTx.reconciliationStatus().name() : null)
+                .build();
     }
 
     private void requireStatus(WalletWithdrawal withdrawal, String expected) {
@@ -1027,8 +1099,9 @@ public class WalletServiceImpl implements WalletService {
             throw new IllegalStateException("WalletWithdrawalRepository is not available");
         }
         UserWallet wallet = userWalletRepository != null ? userWalletRepository.findByUserId(userId).orElse(null) : null;
-        return walletWithdrawalRepository.findByUserIdOrderByCreatedAtDesc(userId, pageable)
-                .map(w -> walletMapper.toWithdrawalResponse(w, wallet));
+        Page<WalletWithdrawal> page = walletWithdrawalRepository.findByUserIdOrderByCreatedAtDesc(userId, pageable);
+        Map<UUID, FundSourceTransactionResponse> fundTxMap = loadFundTransactionsForPage(page);
+        return page.map(w -> applyFundTransactionSummary(walletMapper.toWithdrawalResponse(w, wallet), fundTxMap.get(w.getId())));
     }
 
     @Override
@@ -1040,12 +1113,24 @@ public class WalletServiceImpl implements WalletService {
         Page<WalletWithdrawal> page = (status != null && !status.isBlank())
                 ? walletWithdrawalRepository.findByStatusOrderByCreatedAtDesc(status.trim().toUpperCase(), pageable)
                 : walletWithdrawalRepository.findAllByOrderByCreatedAtDesc(pageable);
-        java.util.Map<UUID, UserWallet> walletCache = new java.util.HashMap<>();
+        Map<UUID, UserWallet> walletCache = new HashMap<>();
+        Map<UUID, FundSourceTransactionResponse> fundTxMap = loadFundTransactionsForPage(page);
         return page.map(w -> {
             UUID uid = w.getUser() != null ? w.getUser().getId() : null;
             UserWallet wallet = uid == null ? null : walletCache.computeIfAbsent(uid,
                     id -> userWalletRepository != null ? userWalletRepository.findByUserId(id).orElse(null) : null);
-            return walletMapper.toWithdrawalResponse(w, wallet);
+            return applyFundTransactionSummary(walletMapper.toWithdrawalResponse(w, wallet), fundTxMap.get(w.getId()));
         });
+    }
+
+    private Map<UUID, FundSourceTransactionResponse> loadFundTransactionsForPage(Page<WalletWithdrawal> page) {
+        if (fundSourceService == null || page == null || page.isEmpty()) {
+            return Map.of();
+        }
+        List<UUID> ids = page.getContent().stream()
+                .map(WalletWithdrawal::getId)
+                .filter(Objects::nonNull)
+                .toList();
+        return fundSourceService.getFundTransactionSummariesByWithdrawalIds(ids);
     }
 }

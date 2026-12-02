@@ -45,6 +45,13 @@ public record WalletWithdrawalResponse(
     Instant exceptionRequestedAt,
     String exceptionReason,
     List<String> exceptionEvidenceUrls,
-    String walletStatus
+    String walletStatus,
+    UUID sourceAccountId,
+    String sourceAccountCode,
+    String sourceBankName,
+    String sourceAccountNumberMasked,
+    String bankTransactionRef,
+    UUID fundTransactionId,
+    String reconciliationStatus
 ) {
 }

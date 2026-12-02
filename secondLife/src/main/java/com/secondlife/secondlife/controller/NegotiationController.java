@@ -1,6 +1,7 @@
 package com.secondlife.secondlife.controller;
 
 import com.secondlife.secondlife.dto.request.NegotiationRequestDTO;
+import com.secondlife.secondlife.dto.request.SellerCounterOfferRequestDTO;
 import com.secondlife.secondlife.dto.response.NegotiationResponseDTO;
 import com.secondlife.secondlife.security.CurrentUserProvider;
 import com.secondlife.secondlife.security.userdetails.CustomUserDetails;
@@ -42,6 +43,15 @@ public class NegotiationController {
         return ResponseEntity.ok(negotiationService.createNegotiation(buyerId, requestDTO));
     }
 
+    @PostMapping("/counter-offer")
+    @PreAuthorize("isAuthenticated()")
+    public ResponseEntity<NegotiationResponseDTO> createSellerCounterOffer(
+            @AuthenticationPrincipal CustomUserDetails userDetails,
+            @Valid @RequestBody SellerCounterOfferRequestDTO requestDTO) {
+        UUID sellerId = currentUserProvider.resolveUserId(userDetails);
+        return ResponseEntity.ok(negotiationService.createSellerCounterOffer(sellerId, requestDTO));
+    }
+
     @GetMapping("/buyer")
     @PreAuthorize("isAuthenticated()")
     public ResponseEntity<Page<NegotiationResponseDTO>> getBuyerNegotiations(
@@ -65,8 +75,8 @@ public class NegotiationController {
     public ResponseEntity<NegotiationResponseDTO> acceptNegotiation(
             @AuthenticationPrincipal CustomUserDetails userDetails,
             @PathVariable UUID id) {
-        UUID sellerId = currentUserProvider.resolveUserId(userDetails);
-        return ResponseEntity.ok(negotiationService.acceptNegotiation(sellerId, id));
+        UUID userId = currentUserProvider.resolveUserId(userDetails);
+        return ResponseEntity.ok(negotiationService.acceptNegotiation(userId, id));
     }
 
     @PutMapping("/{id}/reject")
@@ -74,8 +84,8 @@ public class NegotiationController {
     public ResponseEntity<NegotiationResponseDTO> rejectNegotiation(
             @AuthenticationPrincipal CustomUserDetails userDetails,
             @PathVariable UUID id) {
-        UUID sellerId = currentUserProvider.resolveUserId(userDetails);
-        return ResponseEntity.ok(negotiationService.rejectNegotiation(sellerId, id));
+        UUID userId = currentUserProvider.resolveUserId(userDetails);
+        return ResponseEntity.ok(negotiationService.rejectNegotiation(userId, id));
     }
 
     @PutMapping("/{id}/cancel")
@@ -83,7 +93,7 @@ public class NegotiationController {
     public ResponseEntity<NegotiationResponseDTO> cancelNegotiation(
             @AuthenticationPrincipal CustomUserDetails userDetails,
             @PathVariable UUID id) {
-        UUID buyerId = currentUserProvider.resolveUserId(userDetails);
-        return ResponseEntity.ok(negotiationService.cancelNegotiation(buyerId, id));
+        UUID userId = currentUserProvider.resolveUserId(userDetails);
+        return ResponseEntity.ok(negotiationService.cancelNegotiation(userId, id));
     }
 }

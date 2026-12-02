@@ -1,5 +1,6 @@
 package com.secondlife.secondlife.entity;
 
+import com.secondlife.secondlife.event.ResourceChanged;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.FetchType;
@@ -145,6 +146,12 @@ public class WalletWithdrawal {
 
     @Column(name = "admin_note", columnDefinition = "TEXT")
     private String adminNote;
+
+    @Column(name = "source_account_id")
+    private UUID sourceAccountId;
+
+    @Column(name = "bank_transaction_ref", length = 120)
+    private String bankTransactionRef;
 
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt = Instant.now();

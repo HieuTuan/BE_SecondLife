@@ -14,6 +14,7 @@ public record NegotiationResponseDTO(
     UUID sellerId,
     BigDecimal offeredPrice,
     NegotiationStatus status,
+    String proposedByRole,
     Instant createdAt,
     Instant expiredAt
 ) {

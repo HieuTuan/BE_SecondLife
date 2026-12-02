@@ -48,6 +48,9 @@ public class Negotiation {
     @Column(name = "status", nullable = false, length = 20)
     private NegotiationStatus status = NegotiationStatus.PENDING;
 
+    @Column(name = "proposed_by_role", nullable = false, length = 16)
+    private String proposedByRole = "BUYER";
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 

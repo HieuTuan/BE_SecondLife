@@ -3,6 +3,7 @@ package com.secondlife.secondlife.entity;
 import com.secondlife.secondlife.enums.EscrowStatus;
 import com.secondlife.secondlife.enums.OrderStatus;
 import com.secondlife.secondlife.enums.OrderPaymentMethod;
+import com.secondlife.secondlife.event.ResourceChanged;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;

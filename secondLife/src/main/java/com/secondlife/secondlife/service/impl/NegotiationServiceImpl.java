@@ -2,6 +2,7 @@ package com.secondlife.secondlife.service.impl;
 
 import com.secondlife.secondlife.common.PageableUtils;
 import com.secondlife.secondlife.dto.request.NegotiationRequestDTO;
+import com.secondlife.secondlife.dto.request.SellerCounterOfferRequestDTO;
 import com.secondlife.secondlife.dto.response.NegotiationResponseDTO;
 import com.secondlife.secondlife.entity.Negotiation;
 import com.secondlife.secondlife.entity.Post;
@@ -35,13 +36,16 @@ import java.util.UUID;
 
 @Service
 public class NegotiationServiceImpl implements NegotiationService {
-    private final NegotiationMapper negotiationMapper;
+    private static final String ROLE_BUYER = "BUYER";
+    private static final String ROLE_SELLER = "SELLER";
+    private static final long DEFAULT_PENDING_TTL_HOURS = 24L;
 
     private static final Set<String> ALLOWED_NEGOTIATION_SORT_PROPERTIES = Set.of(
             "id", "offeredPrice", "status", "createdAt", "updatedAt", "expiredAt"
     );
     private static final Sort DEFAULT_NEGOTIATION_SORT = Sort.by(Sort.Direction.DESC, "createdAt");
 
+    private final NegotiationMapper negotiationMapper;
     private final NegotiationRepository negotiationRepository;
     private final PostRepository postRepository;
     private final UserRepository userRepository;
@@ -50,12 +54,22 @@ public class NegotiationServiceImpl implements NegotiationService {
 
     private final int maxRejections;
     private final long acceptedTtlHours;
+    private final long pendingTtlHours;
 
     public NegotiationServiceImpl(NegotiationRepository negotiationRepository, PostRepository postRepository,
                                   UserRepository userRepository, ChatService chatService,
-                                  @Value("${app.negotiation.max-rejections}") int maxRejections,
-                                  @Value("${app.negotiation.accepted-ttl-hours}") long acceptedTtlHours, NegotiationMapper negotiationMapper) {
-        this(negotiationRepository, postRepository, userRepository, chatService, null, maxRejections, acceptedTtlHours, negotiationMapper);
+                                  int maxRejections, long acceptedTtlHours,
+                                  NegotiationMapper negotiationMapper) {
+        this(negotiationRepository, postRepository, userRepository, chatService, null,
+                maxRejections, acceptedTtlHours, DEFAULT_PENDING_TTL_HOURS, negotiationMapper);
+    }
+
+    public NegotiationServiceImpl(NegotiationRepository negotiationRepository, PostRepository postRepository,
+                                  UserRepository userRepository, ChatService chatService,
+                                  int maxRejections, long acceptedTtlHours, long pendingTtlHours,
+                                  NegotiationMapper negotiationMapper) {
+        this(negotiationRepository, postRepository, userRepository, chatService, null,
+                maxRejections, acceptedTtlHours, pendingTtlHours, negotiationMapper);
     }
 
     @Autowired
@@ -63,11 +77,13 @@ public class NegotiationServiceImpl implements NegotiationService {
                                   UserRepository userRepository, ChatService chatService,
                                   @Autowired(required = false) NotificationService notificationService,
                                   @Value("${app.negotiation.max-rejections}") int maxRejections,
-                                  @Value("${app.negotiation.accepted-ttl-hours}") long acceptedTtlHours, NegotiationMapper negotiationMapper) {
+                                  @Value("${app.negotiation.accepted-ttl-hours}") long acceptedTtlHours,
+                                  @Value("${app.negotiation.pending-ttl-hours:24}") long pendingTtlHours,
+                                  NegotiationMapper negotiationMapper) {
+        if (maxRejections <= 0 || acceptedTtlHours <= 0 || pendingTtlHours <= 0) {
+            throw new IllegalArgumentException("Negotiation rejection limit and TTLs must be positive");
+        }
         this.negotiationMapper = negotiationMapper;
-
-        if (maxRejections <= 0 || acceptedTtlHours <= 0)
-            throw new IllegalArgumentException("Negotiation rejection limit and accepted TTL must be positive");
         this.negotiationRepository = negotiationRepository;
         this.postRepository = postRepository;
         this.userRepository = userRepository;
@@ -75,6 +91,7 @@ public class NegotiationServiceImpl implements NegotiationService {
         this.notificationService = notificationService;
         this.maxRejections = maxRejections;
         this.acceptedTtlHours = acceptedTtlHours;
+        this.pendingTtlHours = pendingTtlHours;
     }
 
     @Override
@@ -94,15 +111,10 @@ public class NegotiationServiceImpl implements NegotiationService {
         User buyer = userRepository.findById(buyerId)
                 .orElseThrow(() -> new NotFoundException("Buyer not found"));
 
-        // Check if there's any pending or accepted negotiation
-        boolean hasActive = negotiationRepository.existsByPostIdAndBuyerIdAndStatusIn(
-                post.getId(), buyerId, List.of(NegotiationStatus.PENDING, NegotiationStatus.ACCEPTED)
-        );
-        if (hasActive) {
+        if (hasActiveNonExpiredNegotiation(post, buyerId)) {
             throw new BadRequestException("You already have an active negotiation for this post");
         }
 
-        // Check reject limits
         long rejectedCount = negotiationRepository.countRejectedNegotiations(post.getId(), buyerId);
         if (rejectedCount >= maxRejections) {
             throw new BadRequestException("You have reached the maximum number of rejected negotiations for this post");
@@ -110,8 +122,8 @@ public class NegotiationServiceImpl implements NegotiationService {
 
         BigDecimal offeredPrice = requestDTO.offeredPrice();
 
-        // Check max rejected price
-        BigDecimal maxRejectedPrice = negotiationRepository.findMaxRejectedPrice(post.getId(), buyerId).orElse(BigDecimal.ZERO);
+        BigDecimal maxRejectedPrice = negotiationRepository.findMaxRejectedPrice(post.getId(), buyerId)
+                .orElse(BigDecimal.ZERO);
         if (offeredPrice.compareTo(maxRejectedPrice) <= 0) {
             throw new BadRequestException("Offered price must be strictly greater than your highest rejected price: " + maxRejectedPrice);
         }
@@ -125,22 +137,22 @@ public class NegotiationServiceImpl implements NegotiationService {
         negotiation.setBuyer(buyer);
         negotiation.setOfferedPrice(offeredPrice);
         negotiation.setStatus(NegotiationStatus.PENDING);
+        negotiation.setProposedByRole(ROLE_BUYER);
+        negotiation.setExpiredAt(Instant.now().plus(pendingTtlHours, ChronoUnit.HOURS));
 
         negotiation = negotiationRepository.save(negotiation);
-        
-        chatService.sendSystemMessage(post.getId(), buyerId, 
-            String.format("{\"type\":\"OFFER\", \"status\":\"%s\", \"price\":%s, \"negotiationId\":\"%s\"}", 
-            negotiation.getStatus(), negotiation.getOfferedPrice(), negotiation.getId()));
+
+        sendOfferSystemMessage(negotiation);
 
         if (notificationService != null && post.getUser() != null) {
             notificationService.notify(
-                post.getUser().getId(),
-                "Đề xuất trả giá mới",
-                "Có người mua đề xuất giá " + offeredPrice + " VND cho bài đăng \"" + post.getTitle() + "\"",
-                NotificationType.NEGOTIATION,
-                negotiation.getId(),
-                "NEGOTIATION",
-                "/seller/negotiations"
+                    post.getUser().getId(),
+                    "Đề xuất trả giá mới",
+                    "Có người mua đề xuất giá " + offeredPrice + " VND cho bài đăng \"" + post.getTitle() + "\"",
+                    NotificationType.NEGOTIATION,
+                    negotiation.getId(),
+                    "NEGOTIATION",
+                    "/seller/negotiations"
             );
         }
 
@@ -149,72 +161,148 @@ public class NegotiationServiceImpl implements NegotiationService {
 
     @Override
     @Transactional
-    public NegotiationResponseDTO acceptNegotiation(UUID sellerId, UUID negotiationId) {
+    public NegotiationResponseDTO createSellerCounterOffer(UUID sellerId, SellerCounterOfferRequestDTO requestDTO) {
+        Post post = postRepository.findById(requestDTO.postId())
+                .orElseThrow(() -> new NotFoundException("Post not found"));
+
+        if (!post.getUser().getId().equals(sellerId)) {
+            throw new BadRequestException("You are not the seller of this post");
+        }
+
+        if (!"ACTIVE".equals(post.getStatus())) {
+            throw new BadRequestException("Post is not active for negotiation");
+        }
+
+        UUID buyerId = requestDTO.buyerId();
+        if (buyerId.equals(sellerId)) {
+            throw new BadRequestException("You cannot send a counter-offer to yourself");
+        }
+
+        User buyer = userRepository.findById(buyerId)
+                .orElseThrow(() -> new NotFoundException("Buyer not found"));
+
+        if (hasActiveNonExpiredNegotiation(post, buyerId)) {
+            throw new BadRequestException("There is already an active negotiation for this post and buyer");
+        }
+
+        BigDecimal offeredPrice = requestDTO.offeredPrice();
+        if (offeredPrice == null || offeredPrice.compareTo(BigDecimal.ZERO) <= 0) {
+            throw new BadRequestException("Offered price must be greater than 0");
+        }
+
+        if (offeredPrice.compareTo(post.getPrice()) >= 0) {
+            throw new BadRequestException("Offered price must be lower than the original price");
+        }
+
+        Negotiation negotiation = new Negotiation();
+        negotiation.setPost(post);
+        negotiation.setBuyer(buyer);
+        negotiation.setOfferedPrice(offeredPrice);
+        negotiation.setStatus(NegotiationStatus.PENDING);
+        negotiation.setProposedByRole(ROLE_SELLER);
+        negotiation.setExpiredAt(Instant.now().plus(pendingTtlHours, ChronoUnit.HOURS));
+
+        negotiation = negotiationRepository.save(negotiation);
+
+        sendOfferSystemMessage(negotiation);
+
+        if (notificationService != null) {
+            notificationService.notify(
+                    buyerId,
+                    "Người bán đề xuất giá mới",
+                    "Người bán đề xuất mức giá " + offeredPrice + " VND cho bài đăng \"" + post.getTitle() + "\"",
+                    NotificationType.NEGOTIATION,
+                    negotiation.getId(),
+                    "NEGOTIATION",
+                    "/posts/" + post.getId()
+            );
+        }
+
+        return negotiationMapper.toResponse(negotiation);
+    }
+
+    @Override
+    @Transactional
+    public NegotiationResponseDTO acceptNegotiation(UUID userId, UUID negotiationId) {
         Negotiation negotiation = negotiationRepository.findById(negotiationId)
                 .orElseThrow(() -> new NotFoundException("Negotiation not found"));
 
-        Post post=postRepository.findByIdForUpdate(negotiation.getPost().getId())
+        Post post = postRepository.findByIdForUpdate(negotiation.getPost().getId())
                 .orElseThrow(() -> new NotFoundException("Post not found"));
         postRepository.refreshManaged(post);
         negotiationRepository.refreshManaged(negotiation);
-        if(!"ACTIVE".equals(post.getStatus()))
+        if (!"ACTIVE".equals(post.getStatus())) {
             throw new ConflictException("Post is reserved, awaiting payment or no longer available");
+        }
 
-        if (!negotiation.getPost().getUser().getId().equals(sellerId)) {
+        boolean sellerProposed = isSellerProposed(negotiation);
+        if (sellerProposed) {
+            if (!negotiation.getBuyer().getId().equals(userId)) {
+                throw new BadRequestException("Only the buyer can accept a seller counter-offer");
+            }
+        } else if (!negotiation.getPost().getUser().getId().equals(userId)) {
             throw new BadRequestException("You are not the seller of this post");
         }
 
         if (negotiation.getStatus() != NegotiationStatus.PENDING) {
             throw new BadRequestException("Negotiation is not in PENDING state");
         }
+
+        expireIfPendingTimedOut(negotiation);
 
         negotiation.setStatus(NegotiationStatus.ACCEPTED);
         negotiation.setExpiredAt(Instant.now().plus(acceptedTtlHours, ChronoUnit.HOURS));
 
         negotiation = negotiationRepository.save(negotiation);
 
-        // Reserve the post
         post.setStatus("RESERVED");
         postRepository.save(post);
 
-        // Bulk reject other pending negotiations for this post
         List<Negotiation> otherPending = negotiationRepository.findByPostIdAndStatus(post.getId(), NegotiationStatus.PENDING);
         for (Negotiation other : otherPending) {
             if (!other.getId().equals(negotiation.getId())) {
                 other.setStatus(NegotiationStatus.REJECTED);
                 negotiationRepository.save(other);
-                chatService.sendSystemMessage(post.getId(), other.getBuyer().getId(),
-                    String.format("{\"type\":\"OFFER\", \"status\":\"%s\", \"price\":%s, \"negotiationId\":\"%s\"}",
-                    other.getStatus(), other.getOfferedPrice(), other.getId()));
+                sendOfferSystemMessage(other);
 
                 if (notificationService != null && other.getBuyer() != null) {
                     notificationService.notify(
-                        other.getBuyer().getId(),
-                        "Đề xuất giá bị từ chối",
-                        "Đề xuất giá cho \"" + post.getTitle() + "\" đã bị từ chối do người bán chấp nhận ưu đãi khác.",
-                        NotificationType.NEGOTIATION,
-                        other.getId(),
-                        "NEGOTIATION",
-                        "/posts/" + post.getId()
+                            other.getBuyer().getId(),
+                            "Đề xuất giá bị từ chối",
+                            "Đề xuất giá cho \"" + post.getTitle() + "\" đã bị từ chối do người bán chấp nhận ưu đãi khác.",
+                            NotificationType.NEGOTIATION,
+                            other.getId(),
+                            "NEGOTIATION",
+                            "/posts/" + post.getId()
                     );
                 }
             }
         }
-        
-        chatService.sendSystemMessage(post.getId(), negotiation.getBuyer().getId(), 
-            String.format("{\"type\":\"OFFER\", \"status\":\"%s\", \"price\":%s, \"negotiationId\":\"%s\"}", 
-            negotiation.getStatus(), negotiation.getOfferedPrice(), negotiation.getId()));
 
-        if (notificationService != null && negotiation.getBuyer() != null) {
-            notificationService.notify(
-                negotiation.getBuyer().getId(),
-                "Đề xuất giá được chấp nhận",
-                "Người bán đã chấp nhận mức giá " + negotiation.getOfferedPrice() + " VND cho bài đăng \"" + post.getTitle() + "\"!",
-                NotificationType.NEGOTIATION,
-                negotiation.getId(),
-                "NEGOTIATION",
-                "/posts/" + post.getId()
-            );
+        sendOfferSystemMessage(negotiation);
+
+        if (notificationService != null) {
+            if (sellerProposed && post.getUser() != null) {
+                notificationService.notify(
+                        post.getUser().getId(),
+                        "Đề xuất giá được chấp nhận",
+                        "Người mua đã chấp nhận mức giá " + negotiation.getOfferedPrice() + " VND cho bài đăng \"" + post.getTitle() + "\"!",
+                        NotificationType.NEGOTIATION,
+                        negotiation.getId(),
+                        "NEGOTIATION",
+                        "/seller/negotiations"
+                );
+            } else if (!sellerProposed && negotiation.getBuyer() != null) {
+                notificationService.notify(
+                        negotiation.getBuyer().getId(),
+                        "Đề xuất giá được chấp nhận",
+                        "Người bán đã chấp nhận mức giá " + negotiation.getOfferedPrice() + " VND cho bài đăng \"" + post.getTitle() + "\"!",
+                        NotificationType.NEGOTIATION,
+                        negotiation.getId(),
+                        "NEGOTIATION",
+                        "/posts/" + post.getId()
+                );
+            }
         }
 
         return negotiationMapper.toResponse(negotiation);
@@ -222,11 +310,16 @@ public class NegotiationServiceImpl implements NegotiationService {
 
     @Override
     @Transactional
-    public NegotiationResponseDTO rejectNegotiation(UUID sellerId, UUID negotiationId) {
+    public NegotiationResponseDTO rejectNegotiation(UUID userId, UUID negotiationId) {
         Negotiation negotiation = negotiationRepository.findById(negotiationId)
                 .orElseThrow(() -> new NotFoundException("Negotiation not found"));
 
-        if (!negotiation.getPost().getUser().getId().equals(sellerId)) {
+        boolean sellerProposed = isSellerProposed(negotiation);
+        if (sellerProposed) {
+            if (!negotiation.getBuyer().getId().equals(userId)) {
+                throw new BadRequestException("Only the buyer can reject a seller counter-offer");
+            }
+        } else if (!negotiation.getPost().getUser().getId().equals(userId)) {
             throw new BadRequestException("You are not the seller of this post");
         }
 
@@ -234,24 +327,36 @@ public class NegotiationServiceImpl implements NegotiationService {
             throw new BadRequestException("Negotiation is not in PENDING state");
         }
 
+        expireIfPendingTimedOut(negotiation);
+
         negotiation.setStatus(NegotiationStatus.REJECTED);
 
         negotiation = negotiationRepository.save(negotiation);
-        
-        chatService.sendSystemMessage(negotiation.getPost().getId(), negotiation.getBuyer().getId(), 
-            String.format("{\"type\":\"OFFER\", \"status\":\"%s\", \"price\":%s, \"negotiationId\":\"%s\"}", 
-            negotiation.getStatus(), negotiation.getOfferedPrice(), negotiation.getId()));
 
-        if (notificationService != null && negotiation.getBuyer() != null) {
-            notificationService.notify(
-                negotiation.getBuyer().getId(),
-                "Đề xuất giá bị từ chối",
-                "Đề xuất giá cho \"" + negotiation.getPost().getTitle() + "\" đã bị từ chối.",
-                NotificationType.NEGOTIATION,
-                negotiation.getId(),
-                "NEGOTIATION",
-                "/posts/" + negotiation.getPost().getId()
-            );
+        sendOfferSystemMessage(negotiation);
+
+        if (notificationService != null) {
+            if (sellerProposed && negotiation.getPost() != null && negotiation.getPost().getUser() != null) {
+                notificationService.notify(
+                        negotiation.getPost().getUser().getId(),
+                        "Đề xuất giá bị từ chối",
+                        "Người mua đã từ chối đề xuất giá cho \"" + negotiation.getPost().getTitle() + "\".",
+                        NotificationType.NEGOTIATION,
+                        negotiation.getId(),
+                        "NEGOTIATION",
+                        "/seller/negotiations"
+                );
+            } else if (!sellerProposed && negotiation.getBuyer() != null) {
+                notificationService.notify(
+                        negotiation.getBuyer().getId(),
+                        "Đề xuất giá bị từ chối",
+                        "Đề xuất giá cho \"" + negotiation.getPost().getTitle() + "\" đã bị từ chối.",
+                        NotificationType.NEGOTIATION,
+                        negotiation.getId(),
+                        "NEGOTIATION",
+                        "/posts/" + negotiation.getPost().getId()
+                );
+            }
         }
 
         return negotiationMapper.toResponse(negotiation);
@@ -259,11 +364,16 @@ public class NegotiationServiceImpl implements NegotiationService {
 
     @Override
     @Transactional
-    public NegotiationResponseDTO cancelNegotiation(UUID buyerId, UUID negotiationId) {
+    public NegotiationResponseDTO cancelNegotiation(UUID userId, UUID negotiationId) {
         Negotiation negotiation = negotiationRepository.findById(negotiationId)
                 .orElseThrow(() -> new NotFoundException("Negotiation not found"));
 
-        if (!negotiation.getBuyer().getId().equals(buyerId)) {
+        boolean sellerProposed = isSellerProposed(negotiation);
+        if (sellerProposed) {
+            if (!negotiation.getPost().getUser().getId().equals(userId)) {
+                throw new BadRequestException("Only the seller can cancel a seller counter-offer");
+            }
+        } else if (!negotiation.getBuyer().getId().equals(userId)) {
             throw new BadRequestException("You are not the buyer of this negotiation");
         }
 
@@ -271,24 +381,36 @@ public class NegotiationServiceImpl implements NegotiationService {
             throw new BadRequestException("Only PENDING negotiations can be cancelled");
         }
 
+        expireIfPendingTimedOut(negotiation);
+
         negotiation.setStatus(NegotiationStatus.CANCELLED);
 
         negotiation = negotiationRepository.save(negotiation);
-        
-        chatService.sendSystemMessage(negotiation.getPost().getId(), negotiation.getBuyer().getId(), 
-            String.format("{\"type\":\"OFFER\", \"status\":\"%s\", \"price\":%s, \"negotiationId\":\"%s\"}", 
-            negotiation.getStatus(), negotiation.getOfferedPrice(), negotiation.getId()));
 
-        if (notificationService != null && negotiation.getPost() != null && negotiation.getPost().getUser() != null) {
-            notificationService.notify(
-                negotiation.getPost().getUser().getId(),
-                "Đề xuất trả giá đã bị hủy",
-                "Người mua đã hủy đề xuất trả giá cho bài đăng \"" + negotiation.getPost().getTitle() + "\"",
-                NotificationType.NEGOTIATION,
-                negotiation.getId(),
-                "NEGOTIATION",
-                "/seller/negotiations"
-            );
+        sendOfferSystemMessage(negotiation);
+
+        if (notificationService != null) {
+            if (sellerProposed && negotiation.getBuyer() != null) {
+                notificationService.notify(
+                        negotiation.getBuyer().getId(),
+                        "Đề xuất giá đã bị hủy",
+                        "Người bán đã hủy đề xuất giá cho bài đăng \"" + negotiation.getPost().getTitle() + "\"",
+                        NotificationType.NEGOTIATION,
+                        negotiation.getId(),
+                        "NEGOTIATION",
+                        "/posts/" + negotiation.getPost().getId()
+                );
+            } else if (!sellerProposed && negotiation.getPost() != null && negotiation.getPost().getUser() != null) {
+                notificationService.notify(
+                        negotiation.getPost().getUser().getId(),
+                        "Đề xuất trả giá đã bị hủy",
+                        "Người mua đã hủy đề xuất trả giá cho bài đăng \"" + negotiation.getPost().getTitle() + "\"",
+                        NotificationType.NEGOTIATION,
+                        negotiation.getId(),
+                        "NEGOTIATION",
+                        "/seller/negotiations"
+                );
+            }
         }
 
         return negotiationMapper.toResponse(negotiation);
@@ -308,4 +430,63 @@ public class NegotiationServiceImpl implements NegotiationService {
         return negotiationRepository.findByPostUserId(sellerId, safePageable).map(negotiationMapper::toResponse);
     }
 
+    private boolean hasActiveNonExpiredNegotiation(Post post, UUID buyerId) {
+        Instant now = Instant.now();
+        List<Negotiation> active = negotiationRepository.findByPostIdAndBuyerIdAndStatusIn(
+                post.getId(), buyerId, List.of(NegotiationStatus.PENDING, NegotiationStatus.ACCEPTED)
+        );
+        boolean hasActive = false;
+        for (Negotiation existing : active) {
+            if (existing.getExpiredAt() != null && existing.getExpiredAt().isBefore(now)) {
+                existing.setStatus(NegotiationStatus.EXPIRED);
+                negotiationRepository.save(existing);
+                sendOfferSystemMessage(existing);
+            } else {
+                hasActive = true;
+            }
+        }
+        return hasActive;
+    }
+
+    private void expireIfPendingTimedOut(Negotiation negotiation) {
+        if (negotiation.getStatus() == NegotiationStatus.PENDING
+                && negotiation.getExpiredAt() != null
+                && negotiation.getExpiredAt().isBefore(Instant.now())) {
+            negotiation.setStatus(NegotiationStatus.EXPIRED);
+            negotiationRepository.save(negotiation);
+            sendOfferSystemMessage(negotiation);
+            throw new BadRequestException("Đề xuất giá đã hết hạn");
+        }
+    }
+
+    private boolean isSellerProposed(Negotiation negotiation) {
+        return ROLE_SELLER.equalsIgnoreCase(negotiation.getProposedByRole());
+    }
+
+    private void sendOfferSystemMessage(Negotiation negotiation) {
+        chatService.sendSystemMessage(
+                negotiation.getPost().getId(),
+                negotiation.getBuyer().getId(),
+                buildOfferPayload(negotiation)
+        );
+    }
+
+    private String buildOfferPayload(Negotiation negotiation) {
+        String senderRole = isSellerProposed(negotiation) ? "seller" : "buyer";
+        StringBuilder json = new StringBuilder();
+        json.append("{\"type\":\"OFFER\",\"status\":\"")
+                .append(negotiation.getStatus())
+                .append("\",\"price\":")
+                .append(negotiation.getOfferedPrice())
+                .append(",\"negotiationId\":\"")
+                .append(negotiation.getId())
+                .append("\",\"senderRole\":\"")
+                .append(senderRole)
+                .append("\"");
+        if (negotiation.getExpiredAt() != null) {
+            json.append(",\"expiredAt\":\"").append(negotiation.getExpiredAt()).append("\"");
+        }
+        json.append("}");
+        return json.toString();
+    }
 }

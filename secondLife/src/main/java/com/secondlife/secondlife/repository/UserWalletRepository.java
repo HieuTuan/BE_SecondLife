@@ -9,6 +9,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
+import java.math.BigDecimal;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -27,4 +28,10 @@ public interface UserWalletRepository extends JpaRepository<UserWallet, UUID> {
             ON CONFLICT (user_id) DO NOTHING
             """, nativeQuery = true)
     int ensureWalletExists(@Param("id") UUID id, @Param("userId") UUID userId);
+
+    @Query("SELECT COALESCE(SUM(w.balance), 0) FROM UserWallet w")
+    BigDecimal sumAvailableBalance();
+
+    @Query("SELECT COALESCE(SUM(COALESCE(w.reservedBalance, 0)), 0) FROM UserWallet w")
+    BigDecimal sumReservedBalance();
 }

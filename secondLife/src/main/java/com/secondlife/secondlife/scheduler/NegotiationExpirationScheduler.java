@@ -31,35 +31,88 @@ public class NegotiationExpirationScheduler {
     @Scheduled(fixedRate = 300000)
     @Transactional
     public void expireNegotiations() {
-        List<Negotiation> expiredNegotiations = negotiationRepository.findByStatusAndExpiredAtBefore(NegotiationStatus.ACCEPTED, Instant.now());
-        
+        Instant now = Instant.now();
+        expireAcceptedNegotiations(now);
+        expirePendingNegotiations(now);
+    }
+
+    private void expireAcceptedNegotiations(Instant now) {
+        List<Negotiation> expiredNegotiations = negotiationRepository.findByStatusAndExpiredAtBefore(NegotiationStatus.ACCEPTED, now);
+
         if (expiredNegotiations.isEmpty()) {
             return;
         }
-        
-        log.info("Found {} expired negotiations. Reverting post statuses.", expiredNegotiations.size());
-        
+
+        log.info("Found {} expired ACCEPTED negotiations. Reverting post statuses.", expiredNegotiations.size());
+
         for (Negotiation negotiation : expiredNegotiations) {
-            Post post=postRepository.findByIdForUpdate(negotiation.getPost().getId()).orElseThrow();
-            entityManager.refresh(post);entityManager.refresh(negotiation);
+            Post post = postRepository.findByIdForUpdate(negotiation.getPost().getId()).orElseThrow();
+            if (entityManager != null) {
+                entityManager.refresh(post);
+                entityManager.refresh(negotiation);
+            }
             // Checkout owns the reservation until its bank-payment deadline is processed.
-            if("PAYMENT_PENDING".equals(post.getStatus()) || negotiation.getStatus()!=NegotiationStatus.ACCEPTED) continue;
+            if ("PAYMENT_PENDING".equals(post.getStatus()) || negotiation.getStatus() != NegotiationStatus.ACCEPTED) {
+                continue;
+            }
             negotiation.setStatus(NegotiationStatus.EXPIRED);
             negotiationRepository.save(negotiation);
-            
+
             if ("RESERVED".equals(post.getStatus())) {
                 post.setStatus("ACTIVE");
                 postRepository.save(post);
-                
+
                 // Notify seller
                 chatService.sendSystemMessage(post.getId(), negotiation.getBuyer().getId(),
-                    String.format("{\"type\":\"SYSTEM\", \"message\":\"The negotiation with %s has expired because they didn't check out in time. Your product is now ACTIVE again.\"}", negotiation.getBuyer().getEmail()));
-                
-                // Notify buyer
+                        String.format("{\"type\":\"SYSTEM\", \"message\":\"The negotiation with %s has expired because they didn't check out in time. Your product is now ACTIVE again.\"}", negotiation.getBuyer().getEmail()));
+
+                // Notify room with updated OFFER status
                 chatService.sendSystemMessage(post.getId(), negotiation.getBuyer().getId(),
-                    String.format("{\"type\":\"OFFER\", \"status\":\"%s\", \"price\":%s, \"negotiationId\":\"%s\"}",
-                    negotiation.getStatus(), negotiation.getOfferedPrice(), negotiation.getId()));
+                        buildOfferPayload(negotiation));
             }
         }
+    }
+
+    private void expirePendingNegotiations(Instant now) {
+        List<Negotiation> expiredPending = negotiationRepository.findByStatusAndExpiredAtBefore(NegotiationStatus.PENDING, now);
+
+        if (expiredPending.isEmpty()) {
+            return;
+        }
+
+        log.info("Found {} expired PENDING negotiations.", expiredPending.size());
+
+        for (Negotiation negotiation : expiredPending) {
+            if (entityManager != null) {
+                entityManager.refresh(negotiation);
+            }
+            if (negotiation.getStatus() != NegotiationStatus.PENDING) {
+                continue;
+            }
+            negotiation.setStatus(NegotiationStatus.EXPIRED);
+            negotiationRepository.save(negotiation);
+
+            chatService.sendSystemMessage(negotiation.getPost().getId(), negotiation.getBuyer().getId(),
+                    buildOfferPayload(negotiation));
+        }
+    }
+
+    private String buildOfferPayload(Negotiation negotiation) {
+        String senderRole = "SELLER".equalsIgnoreCase(negotiation.getProposedByRole()) ? "seller" : "buyer";
+        StringBuilder json = new StringBuilder();
+        json.append("{\"type\":\"OFFER\",\"status\":\"")
+                .append(negotiation.getStatus())
+                .append("\",\"price\":")
+                .append(negotiation.getOfferedPrice())
+                .append(",\"negotiationId\":\"")
+                .append(negotiation.getId())
+                .append("\",\"senderRole\":\"")
+                .append(senderRole)
+                .append("\"");
+        if (negotiation.getExpiredAt() != null) {
+            json.append(",\"expiredAt\":\"").append(negotiation.getExpiredAt()).append("\"");
+        }
+        json.append("}");
+        return json.toString();
     }
 }

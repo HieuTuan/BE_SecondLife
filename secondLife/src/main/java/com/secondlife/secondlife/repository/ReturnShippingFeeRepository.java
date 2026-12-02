@@ -48,4 +48,7 @@ public interface ReturnShippingFeeRepository extends JpaRepository<ReturnShippin
 
     @Query("select coalesce(sum(f.debtAmount), 0) from ReturnShippingFee f where f.sellerId = :sellerId")
     BigDecimal outstandingDebt(@Param("sellerId") UUID sellerId);
+
+    @Query("SELECT COALESCE(SUM(r.debtAmount), 0) FROM ReturnShippingFee r WHERE r.status = OUTSTANDING AND r.debtAmount > 0")
+    BigDecimal sumAllOutstandingDebt();
 }

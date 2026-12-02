@@ -8,6 +8,7 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 
 public interface SePayTransferReceiptRepository extends JpaRepository<SePayTransferReceipt, Long> {
     @Transactional(propagation = Propagation.MANDATORY)
@@ -22,4 +23,11 @@ public interface SePayTransferReceiptRepository extends JpaRepository<SePayTrans
             """, nativeQuery = true)
     boolean claimTransfer(@Param("transactionId") Long transactionId, @Param("code") String code,
                           @Param("amount") BigDecimal amount);
+
+    @Query("""
+            SELECT COALESCE(SUM(r.amount), 0)
+            FROM SePayTransferReceipt r
+            WHERE r.receivedAt >= :from AND r.receivedAt < :to
+            """)
+    BigDecimal sumAmountInRange(@Param("from") Instant from, @Param("to") Instant to);
 }

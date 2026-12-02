@@ -1,5 +1,6 @@
 package com.secondlife.secondlife.service.impl;
 
+import com.secondlife.secondlife.event.ResourceChanged;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
@@ -23,7 +24,7 @@ public class WalletRealtimeDelivery {
                                String resourceType, UUID resourceId, Instant occurredAt) {}
 
     @TransactionalEventListener
-    public void resourceCommitted(com.secondlife.secondlife.entity.ResourceChanged change) {
+    public void resourceCommitted(ResourceChanged change) {
         var event = new Invalidation(UUID.randomUUID(), 1, change.type() + "_CHANGED",
                 change.type(), change.id(), Instant.now());
         for (UUID owner : change.owners()) {

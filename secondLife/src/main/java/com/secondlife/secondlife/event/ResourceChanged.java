@@ -1,8 +1,10 @@
-package com.secondlife.secondlife.entity;
+package com.secondlife.secondlife.event;
+
+import com.secondlife.secondlife.entity.User;
 
 import java.util.List;
-import java.util.UUID;
 import java.util.Objects;
+import java.util.UUID;
 import java.util.stream.Stream;
 
 /** Internal routing metadata. Only the invalidation is serialized to clients. */

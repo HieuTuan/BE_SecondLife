@@ -31,6 +31,7 @@ secondLife/
     │   │   │   ├── request/
     │   │   │   └── response/
     │   │   ├── entity/
+    │   │   ├── event/
     │   │   ├── repository/
     │   │   ├── mapper/
     │   │   ├── service/
@@ -73,6 +74,7 @@ secondLife/
 | `seeder` | Điều phối dữ liệu khởi tạo theo cấu hình | Không thay thế migration quản lý schema |
 | `config` | Cấu hình và khai báo bean | Không dùng làm nơi chứa nghiệp vụ |
 | `security` | Xác thực, principal, filter/interceptor và xử lý lỗi bảo mật | Không đặt validation mật khẩu dùng chung tại đây |
+| `event` | Domain event nội bộ (ví dụ `ResourceChanged`) phát từ entity cho listener nội bộ | Không đặt JPA entity hoặc trả trực tiếp ra API thay DTO |
 | `common` | Kiểu dữ liệu/hàm dùng chung có phạm vi rõ ràng | Không biến thành nơi gom mọi helper không biết đặt ở đâu |
 
 ## 4. DTO request/response phải dùng record

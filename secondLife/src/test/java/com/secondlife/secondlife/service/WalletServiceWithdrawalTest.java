@@ -12,6 +12,7 @@ import com.secondlife.secondlife.enums.AccountStatus;
 import com.secondlife.secondlife.enums.NotificationType;
 import com.secondlife.secondlife.exception.BadRequestException;
 import com.secondlife.secondlife.exception.ConflictException;
+import com.secondlife.secondlife.exception.ForbiddenException;
 import com.secondlife.secondlife.mapper.WalletMapper;
 import com.secondlife.secondlife.repository.UserRepository;
 import com.secondlife.secondlife.repository.UserWalletRepository;
@@ -473,5 +474,73 @@ class WalletServiceWithdrawalTest {
         assertEquals("COMPLETED", completed.status());
         assertEquals("RESOLVED_VALID_TRANSFER", completed.disputeResolutionOutcome());
         assertNotNull(completed.completedAt());
+    }
+
+    @Test
+    @DisplayName("reviewWithdrawal - Chặn tự xử lý yêu cầu rút tiền của chính mình")
+    void reviewWithdrawal_RejectsSelfApproval() {
+        UUID withdrawalId = UUID.randomUUID();
+        WalletWithdrawal withdrawal = new WalletWithdrawal(
+                user, new BigDecimal("200000"), "VCB", "1234567890", "NGUYEN VAN A");
+        withdrawal.setId(withdrawalId);
+        withdrawal.setStatus("PENDING");
+
+        when(walletWithdrawalRepository.findByIdForUpdate(withdrawalId)).thenReturn(Optional.of(withdrawal));
+        when(userRepository.findById(userId)).thenReturn(Optional.of(user));
+
+        assertThrows(ForbiddenException.class, () -> walletService.reviewWithdrawal(
+                userId, withdrawalId, new WalletWithdrawalReviewRequest("CLAIM", "Self claim")));
+    }
+
+    @Test
+    @DisplayName("reviewWithdrawal - Chặn Staff đã chuyển khoản tự hoàn tiền về ví và hủy bút toán khi RESOLVED_RETRY_TRANSFER")
+    void reviewWithdrawal_EnforcesDisputeSelfRefundGuardAndCancelsFundTxOnRetry() {
+        FundSourceService mockFundSourceService = mock(FundSourceService.class);
+        WalletServiceImpl serviceWithFund = new WalletServiceImpl(
+                userWalletRepository,
+                walletTransactionRepository,
+                userRepository,
+                notificationService,
+                walletWithdrawalRepository,
+                null,
+                null,
+                null,
+                mockFundSourceService,
+                MapperTestSupport.mapper(WalletMapper.class));
+
+        UUID withdrawalId = UUID.randomUUID();
+        UUID staffId = UUID.randomUUID();
+        User staff = new User();
+        staff.setId(staffId);
+        staff.setEmail("staff@example.com");
+
+        WalletWithdrawal withdrawal = new WalletWithdrawal(
+                user, new BigDecimal("200000"), "VCB", "1234567890", "NGUYEN VAN A");
+        withdrawal.setId(withdrawalId);
+        withdrawal.setStatus("DISPUTE_PROCESSING");
+        withdrawal.setTransferredBy(staff);
+
+        userWallet.setBalance(new BigDecimal("800000"));
+        userWallet.setReservedBalance(BigDecimal.ZERO);
+
+        when(walletWithdrawalRepository.findByIdForUpdate(withdrawalId)).thenReturn(Optional.of(withdrawal));
+        when(userRepository.findById(staffId)).thenReturn(Optional.of(staff));
+
+        assertThrows(ForbiddenException.class, () -> serviceWithFund.reviewWithdrawal(
+                staffId, withdrawalId, new WalletWithdrawalReviewRequest(
+                        "RESOLVE_DISPUTE", "Tự hoàn tiền", null, null, List.of(),
+                        "RESOLVED_REFUND_TO_WALLET", null)));
+
+        when(userWalletRepository.findByUserIdWithLock(userId)).thenReturn(Optional.of(userWallet));
+        when(walletWithdrawalRepository.save(any(WalletWithdrawal.class))).thenAnswer(i -> i.getArgument(0));
+
+        WalletWithdrawalResponse retried = serviceWithFund.reviewWithdrawal(
+                staffId, withdrawalId, new WalletWithdrawalReviewRequest(
+                        "RESOLVE_DISPUTE", "Chuyển khoản lại do lỗi ngân hàng", null, null, List.of(),
+                        "RESOLVED_RETRY_TRANSFER", null));
+
+        assertEquals("TRANSFER_FAILED", retried.status());
+        verify(mockFundSourceService).cancelWithdrawalTransferForRetry(
+                withdrawalId, staffId, "Chuyển khoản lại do lỗi ngân hàng");
     }
 }
