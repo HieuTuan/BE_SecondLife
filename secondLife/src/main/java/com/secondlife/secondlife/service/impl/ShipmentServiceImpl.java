@@ -602,7 +602,8 @@ public class ShipmentServiceImpl implements ShipmentService {
                     || (outbound && isBuyerDelivery(s.getLeg())))
                     && !("RETURNED".equals(s.getStatus()) && Set.of("BUYER_TO_SELLER","SELLER_TO_CENTER").contains(s.getLeg()))
                     && blocksNewHubShipment(s)
-                    && !(outboundRetry && request.leg().equals(s.getLeg()) && isFailedLalamoveBooking(s))))
+                    && !(outboundRetry && request.leg().equals(s.getLeg()) && isFailedLalamoveBooking(s))
+                    && !("BUYER_TO_SELLER".equals(request.leg()) && canRebookFailedBuyerReturn(s))))
                 throw new ConflictException("A shipment is already active or uncertain; retry its original requestId");
             // A paid quotation can still be unexpired after its pickup schedule has passed.
             // Refresh only new booking attempts; existing requests return above without another provider mutation.
@@ -689,6 +690,31 @@ public class ShipmentServiceImpl implements ShipmentService {
         return history.getLast();
     }
 
+    private boolean canRebookFailedBuyerReturn(Shipment shipment) {
+        return "BUYER_TO_SELLER".equals(shipment.getLeg())
+                && isFailedLalamoveBooking(shipment)
+                && hasNoHandoverEvidence(shipment);
+    }
+
+    private Shipment rebookableBuyerReturnShipment(Order order, List<Shipment> history) {
+        List<Shipment> returns = history.stream()
+                .filter(shipment -> "BUYER_TO_SELLER".equals(shipment.getLeg()))
+                .toList();
+        if (returns.isEmpty() || order.getStatus() != OrderStatus.DELIVERED
+                || order.getShippingDeliveredAt() == null
+                || order.getEscrowStatus() != EscrowStatus.FROZEN) {
+            return null;
+        }
+        Shipment latest = returns.getLast();
+        if (latest.getReportId() == null) return null;
+        for (Shipment previous : returns) {
+            if (!"CANCELLED".equals(previous.getStatus()) && !canRebookFailedBuyerReturn(previous)) {
+                return null;
+            }
+        }
+        return latest;
+    }
+
     private boolean canRebookFailedHubShipment(Shipment shipment) {
         if (!Set.of("SELLER_TO_CENTER", "CENTER_TO_SELLER").contains(shipment.getLeg())
                 || !"LALAMOVE".equals(shipment.getProvider())
@@ -773,7 +799,10 @@ public class ShipmentServiceImpl implements ShipmentService {
                 .map(inspection -> inspection.getOrderType() == InspectionOrderType.AT_HOME)
                 .orElse(true);
         var rebookable = actor.equals(order.getSeller().getId()) && sellerDirectLegAllowed
-                ? rebookableOutboundShipment(order, list, "SELLER_TO_BUYER") : null;
+                ? rebookableOutboundShipment(order, list, "SELLER_TO_BUYER")
+                : actor.equals(order.getBuyer().getId())
+                ? rebookableBuyerReturnShipment(order, list)
+                : null;
         return list.stream().map(shipment ->
                 shipmentMapper.toResponse(shipment, rebookable != null && rebookable.getId().equals(shipment.getId())))
                 .toList();
@@ -1203,7 +1232,8 @@ public class ShipmentServiceImpl implements ShipmentService {
     private void applyLalamoveStatus(Shipment shipment,String status,Instant time,BigDecimal observedFee) {
         boolean toBuyer = isBuyerDelivery(shipment.getLeg());
         boolean fromHub = "CENTER_TO_BUYER".equals(shipment.getLeg());
-        if (shipment.getOrderId() != null && toBuyer && isFailedLalamoveBooking(shipment)) {
+        if (shipment.getOrderId() != null && (toBuyer || "BUYER_TO_SELLER".equals(shipment.getLeg()))
+                && isFailedLalamoveBooking(shipment)) {
             var outbound = shipments.findByOrderIdOrderByCreatedAtAsc(shipment.getOrderId()).stream()
                     .filter(candidate -> shipment.getLeg().equals(candidate.getLeg())).toList();
             if (!outbound.isEmpty() && !shipment.getId().equals(outbound.getLast().getId())) {

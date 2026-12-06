@@ -52,6 +52,10 @@ class MapStructMapperTest {
         post.getImages().clear();
         assertEquals("first.jpg", response.imageUrls().getFirst());
         assertEquals(response.user().address(), mapper.toMarketplaceResponse(post, false, null, null, null).sellerAddress());
+        var inspectedAt = java.time.Instant.parse("2026-10-01T00:00:00Z");
+        var inspectedResponse = mapper.toMarketplaceResponse(post, true, "SL-SEAL-1", "Like New", "AT_HOME", inspectedAt);
+        assertEquals(inspectedAt, inspectedResponse.inspectedAt());
+        assertEquals("AT_HOME", inspectedResponse.inspectionMethod());
     }
 
     @Test

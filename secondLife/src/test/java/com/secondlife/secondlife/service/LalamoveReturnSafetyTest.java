@@ -9,11 +9,13 @@ import com.secondlife.secondlife.dto.request.ShippingParcel;
 import com.secondlife.secondlife.entity.Order;
 import com.secondlife.secondlife.entity.Post;
 import com.secondlife.secondlife.entity.Shipment;
+import com.secondlife.secondlife.entity.ShipmentEvent;
 import com.secondlife.secondlife.entity.ShippingQuote;
 import com.secondlife.secondlife.entity.User;
 import com.secondlife.secondlife.entity.UserReport;
 import com.secondlife.secondlife.enums.EscrowStatus;
 import com.secondlife.secondlife.enums.OrderStatus;
+import com.secondlife.secondlife.exception.ConflictException;
 import com.secondlife.secondlife.exception.ForbiddenException;
 import com.secondlife.secondlife.integration.shipping.ShippingProvider;
 import com.secondlife.secondlife.mapper.OrderMapper;
@@ -32,6 +34,7 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -104,6 +107,12 @@ class LalamoveReturnSafetyTest {
         var disputes = mock(OrderDisputeService.class);
         var decision = new UserReport(); decision.setId(UUID.randomUUID());
         when(disputes.approvedReturn(eq(order), eq(decision.getId()))).thenReturn(decision);
+        doAnswer(invocation -> {
+            Shipment bound = invocation.getArgument(2);
+            bound.setReportId(decision.getId());
+            decision.setReturnShipmentId(bound.getId());
+            return null;
+        }).when(disputes).bindReturn(eq(order), eq(decision), any());
         var service = new ShipmentServiceImpl(shipments, mock(ShipmentEventRepository.class), orders,
                 mock(InspectionOrderRepository.class), quotes, mock(ShippingQuoteService.class), mock(ReverseGeocodingService.class), router,
                 mapper, wallets, transactions, mock(SystemWalletService.class), mock(SellerReputationService.class), new ListingFingerprintImpl(),
@@ -135,6 +144,97 @@ class LalamoveReturnSafetyTest {
         verify(disputes, times(2)).approvedReturn(order, decision.getId());
         verify(disputes, times(2)).bindReturn(eq(order), eq(decision), any());
         verifyNoInteractions(wallets);
+    }
+
+    @Test void buyerCanRebookRejectedReturnShipmentOnlyWhenNoPickupOccurred() {
+        var shipments = mock(ShipmentRepository.class);
+        var events = mock(ShipmentEventRepository.class);
+        var orders = mock(OrderRepository.class);
+        var quotes = mock(ShippingQuoteRepository.class);
+        var router = mock(ShippingProvider.class);
+        var lalamove = mock(ShippingProvider.class);
+        var wallets = mock(WalletService.class);
+        var transactions = mock(PlatformTransactionManager.class);
+        var rows = new LinkedHashMap<UUID, Shipment>();
+        var eventRows = new HashMap<UUID, List<ShipmentEvent>>();
+        when(transactions.getTransaction(any())).thenAnswer(invocation -> new SimpleTransactionStatus());
+        when(router.forProvider("LALAMOVE")).thenReturn(lalamove);
+        when(shipments.findById(any())).thenAnswer(invocation -> Optional.ofNullable(rows.get(invocation.getArgument(0))));
+        when(shipments.findByOrderIdOrderByCreatedAtAsc(any())).thenAnswer(invocation -> new ArrayList<>(rows.values()));
+        when(events.findByShipmentIdOrderByOccurredAtAsc(any())).thenAnswer(invocation ->
+                eventRows.getOrDefault(invocation.getArgument(0), List.of()));
+        when(shipments.saveAndFlush(any())).thenAnswer(invocation -> {
+            Shipment shipment = invocation.getArgument(0);
+            rows.put(shipment.getId(), shipment);
+            return shipment;
+        });
+        when(shipments.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
+
+        var order = order();
+        order.setStatus(OrderStatus.DELIVERED);
+        order.setEscrowStatus(EscrowStatus.FROZEN);
+        order.setShippingDeliveredAt(Instant.now().minusSeconds(300));
+        order.setDeliveryAddress(mapper.writeValueAsString(buyerDelivery));
+        var quote = new ShippingQuote();
+        quote.setId(UUID.randomUUID());
+        quote.setProvider("LALAMOVE");
+        quote.setLeg("SELLER_TO_BUYER");
+        quote.setFee(new BigDecimal("27000"));
+        quote.setSellerPickupAddress(mapper.writeValueAsString(sellerPickup));
+        quote.setPayload(mapper.writeValueAsString(ShippingPayloads.create(sellerPickup, buyerDelivery, parcel, "Furniture", order.getFinalPrice())));
+        order.setShippingQuoteId(quote.getId());
+        when(orders.findById(order.getId())).thenReturn(Optional.of(order));
+        when(orders.findByIdForUpdate(order.getId())).thenReturn(Optional.of(order));
+        when(quotes.findById(quote.getId())).thenReturn(Optional.of(quote));
+        when(lalamove.preview(anyMap())).thenReturn(mapper.valueToTree(Map.of(
+                "total_fee", 28000, "provider_quote", Map.of("quotationId", "return-quote",
+                "expiresAt", Instant.now().plusSeconds(300).toString()))));
+        when(lalamove.create(anyMap()))
+                .thenReturn(mapper.valueToTree(Map.of("order_code", "111", "status", "REJECTED", "total_fee", 28000)))
+                .thenReturn(mapper.valueToTree(Map.of("order_code", "222", "status", "ASSIGNING_DRIVER", "total_fee", 28000)));
+        var disputes = mock(OrderDisputeService.class);
+        var decision = new UserReport(); decision.setId(UUID.randomUUID());
+        when(disputes.approvedReturn(eq(order), eq(decision.getId()))).thenReturn(decision);
+        doAnswer(invocation -> {
+            Shipment bound = invocation.getArgument(2);
+            bound.setReportId(decision.getId());
+            decision.setReturnShipmentId(bound.getId());
+            return null;
+        }).when(disputes).bindReturn(eq(order), eq(decision), any());
+        var service = new ShipmentServiceImpl(shipments, events, orders,
+                mock(InspectionOrderRepository.class), quotes, mock(ShippingQuoteService.class), mock(ReverseGeocodingService.class), router,
+                mapper, wallets, transactions, mock(SystemWalletService.class), mock(SellerReputationService.class), new ListingFingerprintImpl(),
+                MapperTestSupport.mapper(ShipmentMapper.class), disputes, mock(ReturnShippingFeeService.class), mock(InspectionCenterProfileService.class), mock(InspectionShippingQuoteService.class), mock(InspectionFeeSettlementService.class));
+
+        var first = service.createForOrder(order.getBuyer().getId(), false, order.getId(),
+                new CreateShipmentRequest(UUID.randomUUID(), "BUYER_TO_SELLER", null, null, null, decision.getId()));
+        assertEquals("FAILED", first.status());
+        assertEquals("REJECTED", first.providerStatus());
+
+        var buyerView = service.orderShipments(order.getBuyer().getId(), false, order.getId());
+        var sellerView = service.orderShipments(order.getSeller().getId(), false, order.getId());
+        assertTrue(buyerView.getFirst().canRebook());
+        assertFalse(sellerView.getFirst().canRebook());
+
+        var replacement = service.createForOrder(order.getBuyer().getId(), false, order.getId(),
+                new CreateShipmentRequest(UUID.randomUUID(), "BUYER_TO_SELLER", null, null, null, decision.getId()));
+        assertNotEquals(first.shipmentId(), replacement.shipmentId());
+        assertEquals("READY_TO_PICK", replacement.status());
+
+        var afterRebookView = service.orderShipments(order.getBuyer().getId(), false, order.getId());
+        assertTrue(afterRebookView.stream().noneMatch(s -> Boolean.TRUE.equals(s.canRebook())));
+
+        Shipment repEntity = rows.get(replacement.shipmentId());
+        repEntity.setStatus("FAILED");
+        repEntity.setProviderStatus("REJECTED");
+        var picked = new ShipmentEvent();
+        picked.setStatus("PICKED_UP");
+        eventRows.put(replacement.shipmentId(), List.of(picked));
+
+        var afterPickupView = service.orderShipments(order.getBuyer().getId(), false, order.getId());
+        assertTrue(afterPickupView.stream().noneMatch(s -> Boolean.TRUE.equals(s.canRebook())));
+        assertThrows(ConflictException.class, () -> service.createForOrder(order.getBuyer().getId(), false, order.getId(),
+                new CreateShipmentRequest(UUID.randomUUID(), "BUYER_TO_SELLER", null, null, null, decision.getId())));
     }
 
     @Test void cancelAfterPreflightFailureRefundsProductAndUnusedShipping() {

@@ -83,7 +83,8 @@ public interface InspectionOrderRepository extends JpaRepository<InspectionOrder
     @Query(value = """
             SELECT DISTINCT ON (o.post_id) o.post_id AS "postId",
                    o.tamper_seal_id AS "tamperSealId", o.condition_grade AS "conditionGrade",
-                   o.order_type AS "inspectionMethod"
+                   o.order_type AS "inspectionMethod",
+                   COALESCE(o.updated_at, o.created_at) AS "inspectedAt"
             FROM inspection_orders o
             WHERE o.post_id IN (:postIds)
               AND (o.status IN ('PASSED', 'DELIVERING_TO_BUYER', 'COMPLETED')
@@ -110,6 +111,8 @@ public interface InspectionOrderRepository extends JpaRepository<InspectionOrder
         String getConditionGrade();
 
         String getInspectionMethod();
+
+        Instant getInspectedAt();
     }
 
     List<InspectionOrder> findAllByPostIdOrderByCreatedAtDesc(UUID postId);

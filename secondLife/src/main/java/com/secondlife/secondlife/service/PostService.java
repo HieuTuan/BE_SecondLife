@@ -27,6 +27,8 @@ public interface PostService {
 
     PostDto publishInspectedPost(UUID userId, UUID postId);
 
+    PostDto cancelPendingInspection(UUID userId, UUID postId);
+
     String suggestTitle(UUID userId, UUID postId, String context);
 
     AiPriceEstimationResponse estimatePrice(UUID userId, UUID postId, String requestId);

@@ -87,6 +87,7 @@ import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 
 import com.secondlife.secondlife.scheduler.OrderDisputeRefundScheduler;
 import com.secondlife.secondlife.scheduler.ReturnShippingDebtScheduler;
@@ -94,6 +95,7 @@ import com.secondlife.secondlife.repository.ReturnShippingFeeRepository;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -500,6 +502,58 @@ class OrderDisputeIntegrationTest {
         assertEquals(1, systemLedger(fixture, "REFUND"));
         assertEquals(0, ledger(fixture, "EARNING"));
         assertEquals(0, systemLedger(fixture, "SETTLEMENT"));
+    }
+
+    @Test void rejectedReturnCanBeRebookedOnlyBeforeCarrierPickup() throws Exception {
+        Fixture fixture = deliveredOrder(NOW.minusSeconds(60));
+        ReportResponse approved = approve(createReport(fixture, ReportRequests.ReasonCode.OTHER));
+        AtomicLong carrierCodes = new AtomicLong(7000000000000000000L);
+        when(carrier.create(anyMap())).thenAnswer(i -> json.valueToTree(Map.of(
+                "order_code", String.valueOf(carrierCodes.incrementAndGet()), "status", "ASSIGNING_DRIVER", "total_fee", FEE)));
+
+        UUID firstId = bookReturn(fixture, returnRequest(approved.id()));
+        Shipment first = shipmentRows.findById(firstId).orElseThrow();
+        shipments.receiveLalamove(json.valueToTree(Map.of("order_code", first.getOrderCode(),
+                "event_id", UUID.randomUUID().toString(), "event_type", "ORDER_STATUS_CHANGED",
+                "status", "REJECTED", "occurred_at", NOW.plusSeconds(10).toString())));
+
+        mvc.perform(get("/api/v1/orders/feed").param("orderId", fixture.order().getId().toString())
+                        .header("Authorization", bearer(fixture.buyer())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.detail.orderReturn.shipmentId").value(firstId.toString()))
+                .andExpect(jsonPath("$.data.detail.orderReturn.shipmentStatus").value("FAILED"))
+                .andExpect(jsonPath("$.data.detail.orderReturn.providerStatus").value("REJECTED"))
+                .andExpect(jsonPath("$.data.detail.orderReturn.canRebook").value(true));
+        mvc.perform(get("/api/v1/shipments/orders/" + fixture.order().getId())
+                        .header("Authorization", bearer(fixture.buyer())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[?(@.shipmentId=='" + firstId + "')].canRebook").value(List.of(true)));
+        mvc.perform(get("/api/v1/shipments/orders/" + fixture.order().getId())
+                        .header("Authorization", bearer(fixture.seller())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[?(@.shipmentId=='" + firstId + "')].canRebook").value(List.of(false)));
+
+        UUID secondId = bookReturn(fixture, returnRequest(approved.id()));
+        assertNotEquals(firstId, secondId);
+        assertEquals(secondId, reports.get(fixture.buyer().getId(), false, approved.id()).returnShipmentId());
+        mvc.perform(get("/api/v1/orders/feed").param("orderId", fixture.order().getId().toString())
+                        .header("Authorization", bearer(fixture.buyer())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.detail.orderReturn.shipmentId").value(secondId.toString()))
+                .andExpect(jsonPath("$.data.detail.orderReturn.canRebook").value(false));
+
+        Shipment second = shipmentRows.findById(secondId).orElseThrow();
+        shipments.receiveLalamove(json.valueToTree(Map.of("order_code", second.getOrderCode(),
+                "event_id", UUID.randomUUID().toString(), "event_type", "ORDER_STATUS_CHANGED",
+                "status", "PICKED_UP", "occurred_at", NOW.plusSeconds(20).toString())));
+        shipments.receiveLalamove(json.valueToTree(Map.of("order_code", second.getOrderCode(),
+                "event_id", UUID.randomUUID().toString(), "event_type", "ORDER_STATUS_CHANGED",
+                "status", "REJECTED", "occurred_at", NOW.plusSeconds(30).toString())));
+        mvc.perform(get("/api/v1/orders/feed").param("orderId", fixture.order().getId().toString())
+                        .header("Authorization", bearer(fixture.buyer())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.detail.orderReturn.canRebook").value(false));
+        returnBooking(fixture.buyer(), fixture, returnRequest(approved.id())).andExpect(status().isConflict());
     }
 
     @Test void deliveredDisputeIsRefundedAutomaticallyOnceAndRetriesAfterRollback() throws Exception {

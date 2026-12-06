@@ -53,4 +53,9 @@ public class SystemWalletStatementEntry {
     private String userShippingNote;
     private String breakdownDescription;
     private Instant createdAt;
+    private UUID shipmentId;
+    private UUID lalamovePaymentId;
+    private String settlementReference;
+    private String settlementNote;
+    private UUID settledBy;
 }

@@ -199,9 +199,9 @@ public class MarketplaceListingServiceImpl implements MarketplaceListingService 
 
     private MarketplaceListingResponse toResponse(Post post, ListingInspection inspection) {
         if (inspection == null) {
-            return postMapper.toMarketplaceResponse(post, false, null, null, null);
+            return postMapper.toMarketplaceResponse(post, false, null, null, null, null);
         }
         return postMapper.toMarketplaceResponse(post, true, inspection.getTamperSealId(),
-                inspection.getConditionGrade(), inspection.getInspectionMethod());
+                inspection.getConditionGrade(), inspection.getInspectionMethod(), inspection.getInspectedAt());
     }
 }

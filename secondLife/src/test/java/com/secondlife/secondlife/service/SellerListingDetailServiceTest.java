@@ -2,9 +2,12 @@ package com.secondlife.secondlife.service;
 
 import com.secondlife.secondlife.common.validation.ImageUploadValidator;
 import com.secondlife.secondlife.dto.response.PostDto.SellerActions;
+import com.secondlife.secondlife.entity.InspectionOrder;
 import com.secondlife.secondlife.entity.Post;
 import com.secondlife.secondlife.entity.PostImage;
 import com.secondlife.secondlife.entity.User;
+import com.secondlife.secondlife.enums.InspectionScope;
+import com.secondlife.secondlife.exception.ConflictException;
 import com.secondlife.secondlife.exception.ForbiddenException;
 import com.secondlife.secondlife.exception.NotFoundException;
 import com.secondlife.secondlife.integration.ai.AiChatGateway;
@@ -42,6 +45,8 @@ import static org.mockito.Mockito.when;
 class SellerListingDetailServiceTest {
     private final UUID ownerId = UUID.randomUUID();
     private final PostRepository posts = mock(PostRepository.class);
+    private final ListingAccessService access = mock(ListingAccessService.class);
+    private final InspectionOrderRepository inspectionOrders = mock(InspectionOrderRepository.class);
     private final ListingCreditService credits = mock(ListingCreditService.class);
     private final CloudinaryService cloud = mock(CloudinaryService.class);
     private final ListingPublicationService publication = mock(ListingPublicationService.class);
@@ -50,11 +55,11 @@ class SellerListingDetailServiceTest {
 
     @BeforeEach
     void setup() {
-        service = new PostServiceImpl(posts, mock(UserRepository.class), credits, mock(ListingAccessService.class),
+        service = new PostServiceImpl(posts, mock(UserRepository.class), credits, access,
                 mock(AiChatService.class), mock(CategoryTemplateService.class),
                 mock(CategoryQuestionTemplateRepository.class), mock(AiChatSessionRepository.class),
                 mock(AiChatMessageRepository.class), mock(CategoryRepository.class), mock(ItemRepository.class),
-                mock(AiChatGateway.class), cloud, mock(InspectionOrderRepository.class), mock(AiChatGateway.class),
+                mock(AiChatGateway.class), cloud, inspectionOrders, mock(AiChatGateway.class),
                 publication, reviews, mock(ListingImageSimilarity.class), mock(ListingFingerprint.class),
                 30, 10485760, 3, 6,
                 MapperTestSupport.mapper(PostMapper.class), null, mock(ImageUploadValidator.class),
@@ -134,6 +139,35 @@ class SellerListingDetailServiceTest {
         when(posts.findById(post.getId())).thenReturn(Optional.of(post));
 
         assertThrows(ForbiddenException.class, () -> service.getMyPostDetail(ownerId, post.getId()));
+    }
+
+    @Test
+    void ownerCanCancelPendingInspectionListingWhenNoActiveOrTerminalInspectionExists() {
+        var post = listing(ownerId);
+        post.setStatus("PENDING_INSPECTION");
+        post.setListingCreditCharged(false);
+        when(access.owned(ownerId, post.getId(), true)).thenReturn(post);
+        when(inspectionOrders.findActiveByPostId(post.getId())).thenReturn(Optional.empty());
+        when(inspectionOrders.existsByPostIdAndInspectionScopeAndStatusIn(
+                post.getId(), InspectionScope.PRE_LISTING, List.of("PASSED", "COMPLETED", "FAILED", "REJECTED")))
+                .thenReturn(false);
+        when(posts.saveAndFlush(post)).thenReturn(post);
+
+        var result = service.cancelPendingInspection(ownerId, post.getId());
+
+        assertEquals("CANCELLED", result.status());
+        verify(posts).saveAndFlush(post);
+    }
+
+    @Test
+    void cancelPendingInspectionRejectsListingWithActiveInspectionOrder() {
+        var post = listing(ownerId);
+        post.setStatus("PENDING_INSPECTION");
+        when(access.owned(ownerId, post.getId(), true)).thenReturn(post);
+        when(inspectionOrders.findActiveByPostId(post.getId())).thenReturn(Optional.of(new InspectionOrder()));
+
+        assertThrows(ConflictException.class, () -> service.cancelPendingInspection(ownerId, post.getId()));
+        verify(posts, never()).saveAndFlush(any());
     }
 
     private Post listing(UUID sellerId) {

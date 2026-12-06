@@ -13,6 +13,9 @@ public record SystemWalletTransactionResponse(Long id, UUID orderId, SystemWalle
         BigDecimal shippingBalanceAfter, BigDecimal revenueBalanceAfter, Instant createdAt,
         UUID inspectionOrderId, BigDecimal carrierFee, BigDecimal unfundedExpense,
         String entryId, SystemWalletFundCategory fundCategory, BigDecimal totalDelta, SystemWalletDeltaAction deltaAction,
-        BigDecimal userShippingFee, String userShippingNote, String breakdownDescription, UUID topupPackagePurchaseId) {
+        BigDecimal userShippingFee, String userShippingNote, String breakdownDescription, UUID topupPackagePurchaseId,
+        UUID shipmentId, UUID lalamovePaymentId, String lalamovePaymentCode,
+        String lalamoveOrderCode, String lalamoveProviderStatus, String lalamoveShareLink, String lalamovePodUrl,
+        BigDecimal lalamoveActualFee, String settlementReference, String settlementNote, UUID settledBy) {
 
 }

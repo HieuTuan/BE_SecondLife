@@ -34,6 +34,13 @@ public class SystemWalletTransaction {
     private UUID orderId;
     private UUID inspectionOrderId;
     private UUID topupPackagePurchaseId;
+    private UUID shipmentId;
+    private UUID lalamovePaymentId;
+    @Column(length = 120)
+    private String settlementReference;
+    @Column(columnDefinition = "TEXT")
+    private String settlementNote;
+    private UUID settledBy;
     @Column(length = 32)
     private String inspectionEntry;
     @Column(nullable = false, precision = 18, scale = 2)

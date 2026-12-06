@@ -184,14 +184,23 @@ class OrderDisputeServiceImplTest {
         assertThrows(ConflictException.class, () -> service.approvedReturn(order, report.getId()));
     }
 
-    @Test void uncertainReturnCannotBeReplacedButCancelledReturnCan() {
+    @Test void uncertainReturnCannotBeReplacedButCancelledAndUnpickedFailedLalamoveReturnCan() {
         approve(); var old = returnedShipment(); old.setStatus("CREATION_UNCERTAIN");
         report.setReturnShipmentId(old.getId()); when(shipments.findById(old.getId())).thenReturn(Optional.of(old));
         var replacement = returnedShipment();
         assertThrows(ConflictException.class, () -> service.bindReturn(order, report, replacement));
-        old.setStatus("CANCELLED"); service.bindReturn(order, report, replacement);
+        old.setStatus("FAILED"); old.setProvider("LALAMOVE"); old.setOrderCode("LALA-1"); old.setProviderStatus("REJECTED");
+        old.setPodUrl("https://pod.example.com/1");
+        assertThrows(ConflictException.class, () -> service.bindReturn(order, report, replacement));
+        old.setPodUrl(null);
+        service.bindReturn(order, report, replacement);
         assertEquals(replacement.getId(), report.getReturnShipmentId());
-        assertEquals(report.getId(), replacement.getReportId());
+        when(shipments.findById(replacement.getId())).thenReturn(Optional.of(replacement));
+        replacement.setStatus("CANCELLED");
+        var replacement2 = returnedShipment();
+        service.bindReturn(order, report, replacement2);
+        assertEquals(replacement2.getId(), report.getReturnShipmentId());
+        assertEquals(report.getId(), replacement2.getReportId());
     }
 
     @Test void refundUsesSelectedShipmentAndStoredResponsibility() {

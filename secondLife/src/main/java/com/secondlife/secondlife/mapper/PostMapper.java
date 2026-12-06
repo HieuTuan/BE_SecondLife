@@ -10,6 +10,8 @@ import org.mapstruct.Mapper;
 import org.mapstruct.Mapping;
 import org.springframework.stereotype.Component;
 
+import java.time.Instant;
+
 @Component
 public class PostMapper {
     private final Delegate delegate;
@@ -21,7 +23,14 @@ public class PostMapper {
     public MarketplaceListingResponse toMarketplaceResponse(Post post, boolean isInspected,
                                                             String tamperSealId, String conditionGrade,
                                                             String inspectionMethod) {
-        return delegate.toMarketplaceResponse(post, isInspected, tamperSealId, conditionGrade, inspectionMethod);
+        return toMarketplaceResponse(post, isInspected, tamperSealId, conditionGrade, inspectionMethod, null);
+    }
+
+    public MarketplaceListingResponse toMarketplaceResponse(Post post, boolean isInspected,
+                                                            String tamperSealId, String conditionGrade,
+                                                            String inspectionMethod, Instant inspectedAt) {
+        return delegate.toMarketplaceResponse(post, isInspected, tamperSealId, conditionGrade, inspectionMethod,
+                inspectedAt);
     }
 
     public PostDto toResponse(Post post) {
@@ -39,9 +48,10 @@ public class PostMapper {
         @Mapping(target = "tamperSealId", source = "tamperSealId")
         @Mapping(target = "conditionGrade", source = "conditionGrade")
         @Mapping(target = "inspectionMethod", source = "inspectionMethod")
+        @Mapping(target = "inspectedAt", source = "inspectedAt")
         MarketplaceListingResponse toMarketplaceResponse(Post post, boolean isInspected,
                                                         String tamperSealId, String conditionGrade,
-                                                        String inspectionMethod);
+                                                        String inspectionMethod, Instant inspectedAt);
 
         @Mapping(target = "user", expression = "java(toSellerSummary(post.getUser(), post.getSellerPickupAddress()))")
         @Mapping(target = "sellerActions", ignore = true)

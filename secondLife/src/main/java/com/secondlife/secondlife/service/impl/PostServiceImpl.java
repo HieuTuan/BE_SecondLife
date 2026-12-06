@@ -22,6 +22,7 @@ import com.secondlife.secondlife.entity.Item;
 import com.secondlife.secondlife.entity.Post;
 import com.secondlife.secondlife.entity.PostImage;
 import com.secondlife.secondlife.enums.CreditType;
+import com.secondlife.secondlife.enums.InspectionScope;
 import com.secondlife.secondlife.exception.AiProviderException;
 import com.secondlife.secondlife.exception.BadRequestException;
 import com.secondlife.secondlife.exception.ConflictException;
@@ -729,6 +730,30 @@ public class PostServiceImpl implements PostService {
     @Transactional
     public PostDto publishInspectedPost(UUID userId, UUID postId) {
         return postMapper.toResponse(publication.publishInspectedPost(userId, postId));
+    }
+
+    @Override
+    @Transactional
+    public PostDto cancelPendingInspection(UUID userId, UUID postId) {
+        Post post = listingAccess.owned(userId, postId, true);
+        if (!"PENDING_INSPECTION".equals(post.getStatus())
+                || post.isListingCreditCharged()
+                || post.getPublishedAt() != null) {
+            throw new ConflictException("Chỉ có thể hủy tin chờ kiểm định chưa xuất bản và chưa trừ lượt đăng");
+        }
+        if (inspectionOrderRepository.findActiveByPostId(postId).isPresent()
+                || inspectionOrderRepository.existsByPostIdAndInspectionScopeAndStatusIn(
+                        postId, InspectionScope.PRE_LISTING, List.of("PASSED", "COMPLETED", "FAILED", "REJECTED"))) {
+            throw new ConflictException("Đơn kiểm định đang hoạt động hoặc đã có kết quả, không thể hủy bài đăng");
+        }
+        for (AiChatSession session : sessionRepository.findByPostIdAndUser_Id(postId, userId)) {
+            if (!session.isCompleted()) {
+                session.setCompleted(true);
+                sessionRepository.save(session);
+            }
+        }
+        post.setStatus("CANCELLED");
+        return postMapper.toResponse(postRepository.saveAndFlush(post));
     }
 
     private PostSubmitResponse submitResponse(Post post) {

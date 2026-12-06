@@ -11,6 +11,7 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -137,5 +138,37 @@ public interface ShipmentRepository extends JpaRepository<Shipment,UUID>, Refres
                                            @Param("from") Instant from,
                                            @Param("to") Instant to,
                                            Pageable pageable);
+
+    @Query("""
+            SELECT s
+            FROM Shipment s
+            WHERE UPPER(s.provider) = 'LALAMOVE'
+              AND UPPER(s.status) IN ('DELIVERED', 'COMPLETED')
+              AND s.cashPayerId IS NULL
+              AND (s.orderId IS NOT NULL OR s.inspectionOrderId IS NOT NULL)
+              AND COALESCE(s.actualFee, s.quotedFee, 0) > 0
+              AND NOT EXISTS (
+                  SELECT 1 FROM SystemWalletTransaction t
+                  WHERE t.shipmentId = s.id
+                    AND t.type = com.secondlife.secondlife.enums.SystemWalletTransactionType.LALAMOVE_SETTLEMENT
+              )
+              AND (:leg IS NULL OR :leg = '' OR UPPER(s.leg) = UPPER(:leg))
+              AND (:q IS NULL OR :q = ''
+                   OR LOWER(COALESCE(s.orderCode, '')) LIKE LOWER(CONCAT('%', :q, '%'))
+                   OR LOWER(COALESCE(s.clientOrderCode, '')) LIKE LOWER(CONCAT('%', :q, '%'))
+                   OR LOWER(CAST(COALESCE(s.orderId, s.inspectionOrderId) AS string)) LIKE LOWER(CONCAT('%', :q, '%')))
+            ORDER BY COALESCE(s.deliveredAt, s.createdAt) DESC, s.id DESC
+            """)
+    Page<Shipment> findPendingSystemWalletLalamoveSettlements(@Param("leg") String leg,
+                                                              @Param("q") String q,
+                                                              Pageable pageable);
+
+    @Query("""
+            SELECT s FROM Shipment s
+            WHERE UPPER(s.provider) = 'LALAMOVE'
+              AND (s.orderId IN :orderIds OR s.inspectionOrderId IN :orderIds)
+            ORDER BY s.createdAt DESC, s.id DESC
+            """)
+    List<Shipment> findLalamoveShipmentsByOrderIds(@Param("orderIds") Collection<UUID> orderIds);
 
 }

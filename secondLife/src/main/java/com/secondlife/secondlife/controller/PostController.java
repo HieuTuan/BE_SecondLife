@@ -153,6 +153,16 @@ public class PostController {
         return ResponseEntity.ok(postService.publishInspectedPost(userId, postId));
     }
 
+    @PostMapping("/{postId}/cancel-pending-inspection")
+    @PreAuthorize("hasAuthority('LISTING_CREATE_SELF')")
+    @Operation(summary = "Hủy bài đăng đang chờ kiểm định trước khi nộp phí hoặc khi yêu cầu kiểm định đã hết hạn/hủy")
+    public ResponseEntity<PostDto> cancelPendingInspection(
+            @AuthenticationPrincipal CustomUserDetails userDetails,
+            @PathVariable UUID postId) {
+        UUID userId = currentUserProvider.resolveUserId(userDetails);
+        return ResponseEntity.ok(postService.cancelPendingInspection(userId, postId));
+    }
+
     @GetMapping("/my-posts")
     @PreAuthorize("hasAuthority('PROFILE_READ_SELF')")
     public ResponseEntity<PageResponse<PostDto>> getMyPosts(

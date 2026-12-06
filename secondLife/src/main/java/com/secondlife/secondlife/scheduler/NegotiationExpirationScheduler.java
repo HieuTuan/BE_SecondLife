@@ -28,8 +28,7 @@ public class NegotiationExpirationScheduler {
     private final ChatService chatService;
     @PersistenceContext private EntityManager entityManager;
 
-    // Run every 5 minutes
-    @Scheduled(fixedRate = 300000)
+    @Scheduled(fixedRateString = "${app.negotiation.expiration-interval-ms}")
     @Transactional
     public void expireNegotiations() {
         Instant now = Instant.now();
@@ -65,7 +64,7 @@ public class NegotiationExpirationScheduler {
 
                 // Notify seller
                 chatService.sendSystemMessage(post.getId(), negotiation.getBuyer().getId(),
-                        String.format("{\"type\":\"SYSTEM\", \"message\":\"The negotiation with %s has expired because they didn't check out in time. Your product is now ACTIVE again.\"}", negotiation.getBuyer().getEmail()));
+                        String.format("{\"type\":\"SYSTEM\", \"message\":\"Thương lượng giá với %s đã hết hạn do người mua không thanh toán đúng hạn. Sản phẩm của bạn đã mở bán (ACTIVE) trở lại.\"}", negotiation.getBuyer().getEmail()));
 
                 // Notify room with updated OFFER status
                 chatService.sendSystemMessage(post.getId(), negotiation.getBuyer().getId(),

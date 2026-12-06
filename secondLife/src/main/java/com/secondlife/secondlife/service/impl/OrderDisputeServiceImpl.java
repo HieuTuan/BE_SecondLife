@@ -140,7 +140,7 @@ public class OrderDisputeServiceImpl implements OrderDisputeService {
         UUID previousId = report.getReturnShipmentId();
         if (previousId != null && !previousId.equals(shipment.getId())) {
             var previous = shipments.findById(previousId).orElseThrow();
-            if (!"CANCELLED".equals(previous.getStatus())) {
+            if (!"CANCELLED".equals(previous.getStatus()) && !isRebookableFailedLalamoveReturn(previous)) {
                 throw new ConflictException("Cancel or reconcile the existing return shipment before replacing it");
             }
         }
@@ -184,6 +184,15 @@ public class OrderDisputeServiceImpl implements OrderDisputeService {
         notifications.notifyInApp(report.getSellerId(), "Đơn hoàn hàng đã được hoàn tiền",
                 "Đơn hàng đã được hoàn tiền theo phán quyết khiếu nại.", NotificationType.REPORT,
                 report.getId(), "REPORT", null);
+    }
+
+    private boolean isRebookableFailedLalamoveReturn(Shipment previous) {
+        return "LALAMOVE".equals(previous.getProvider())
+                && "FAILED".equals(previous.getStatus())
+                && previous.getOrderCode() != null
+                && ("REJECTED".equals(previous.getProviderStatus()) || "EXPIRED".equals(previous.getProviderStatus()))
+                && previous.getDeliveredAt() == null
+                && previous.getPodUrl() == null;
     }
 
     private Instant deadline(Order order) {

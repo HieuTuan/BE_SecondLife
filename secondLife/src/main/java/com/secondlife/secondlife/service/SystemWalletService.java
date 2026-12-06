@@ -1,6 +1,9 @@
 package com.secondlife.secondlife.service;
 
+import com.secondlife.secondlife.dto.request.SystemWalletLalamoveSettleRequest;
 import com.secondlife.secondlife.dto.response.SystemWalletBalanceDetails;
+import com.secondlife.secondlife.dto.response.SystemWalletLalamoveSettlementResultResponse;
+import com.secondlife.secondlife.dto.response.SystemWalletPendingLalamoveShipmentResponse;
 import com.secondlife.secondlife.dto.response.SystemWalletResponse;
 import com.secondlife.secondlife.dto.response.SystemWalletTransactionResponse;
 import com.secondlife.secondlife.entity.InspectionFeeSettlement;
@@ -32,4 +35,6 @@ public interface SystemWalletService {
     SystemWalletBalanceDetails getBalanceDetails(SystemWalletBalanceDetails.Fund fund, Pageable pageable);
     Page<SystemWalletTransactionResponse> getTransactions(
             SystemWalletTransactionType type, Boolean hasShipping, UUID orderId, SystemWalletFundCategory fundCategory, Pageable pageable);
+    Page<SystemWalletPendingLalamoveShipmentResponse> getPendingLalamoveSettlements(String leg, String q, Pageable pageable);
+    SystemWalletLalamoveSettlementResultResponse settleLalamoveShipments(SystemWalletLalamoveSettleRequest request, UUID actorId);
 }

@@ -74,7 +74,23 @@ public interface UserReportRepository extends JpaRepository<UserReport, UUID>, R
 
     @Query("""
             SELECT new com.secondlife.secondlife.dto.response.OrderReturnResponse(
-                r.orderId, r.id, r.returnShipmentId, s.status, s.orderCode, r.refundedAt)
+                r.orderId, r.id, r.returnShipmentId, s.status, s.providerStatus, s.orderCode, r.refundedAt,
+                CASE WHEN r.refundedAt IS NULL AND (
+                    r.returnShipmentId IS NULL
+                    OR s.status = 'CANCELLED'
+                    OR (
+                        s.status = 'FAILED'
+                        AND s.provider = 'LALAMOVE'
+                        AND s.orderCode IS NOT NULL
+                        AND s.providerStatus IN ('REJECTED', 'EXPIRED')
+                        AND s.deliveredAt IS NULL
+                        AND s.podUrl IS NULL
+                        AND NOT EXISTS (
+                            SELECT 1 FROM ShipmentEvent e
+                            WHERE e.shipmentId = s.id AND e.status IN ('PICKED_UP', 'COMPLETED')
+                        )
+                    )
+                ) THEN true ELSE false END)
             FROM UserReport r LEFT JOIN Shipment s ON s.id = r.returnShipmentId
                 AND s.orderId = r.orderId AND s.leg = 'BUYER_TO_SELLER'
             WHERE r.orderId IN :orderIds AND r.status = :status AND r.resolutionAction = :action

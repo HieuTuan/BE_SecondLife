@@ -103,6 +103,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalTime;
 import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.HashSet;
 import java.util.List;
@@ -157,6 +158,10 @@ public class InspectionServiceImpl implements InspectionService {
     private final InspectionCenterProfileMapper inspectionCenterProfileMapper;
     private final InspectionOrderMapper inspectionOrderMapper;
     private final InspectionSealLogMapper inspectionSealLogMapper;
+
+    private static final long REINSPECTION_COOLDOWN_DAYS = 60L;
+    private static final DateTimeFormatter VN_DATE_FORMATTER = DateTimeFormatter.ofPattern("dd/MM/yyyy")
+            .withZone(ZoneId.of("Asia/Ho_Chi_Minh"));
 
     private final int approvalTtlHours;
     private final Pattern evidencePhotoUrl;
@@ -260,6 +265,22 @@ public class InspectionServiceImpl implements InspectionService {
         var activeInspection = inspectionOrderRepository.findActiveByPostId(post.getId());
         if (activeInspection.isPresent()) {
             throw new ConflictException("Bài đăng đã có đơn kiểm định khác đang diễn ra");
+        }
+
+        // Chỉ cho phép người mua yêu cầu tái kiểm định nếu đã quá 60 ngày kể từ lần đạt kiểm định gần nhất
+        var latestPassedInspection = inspectionOrderRepository.findLatestListingInspections(List.of(post.getId()))
+                .stream()
+                .findFirst()
+                .orElse(null);
+        if (latestPassedInspection != null && latestPassedInspection.getInspectedAt() != null) {
+            Instant eligibleAt = latestPassedInspection.getInspectedAt()
+                    .plus(REINSPECTION_COOLDOWN_DAYS, ChronoUnit.DAYS);
+            if (eligibleAt.isAfter(Instant.now())) {
+                String inspectedDateText = VN_DATE_FORMATTER.format(latestPassedInspection.getInspectedAt());
+                throw new ConflictException(
+                        "Sản phẩm đã được kiểm định đạt chuẩn vào ngày " + inspectedDateText
+                                + " (chưa đủ 60 ngày). Chỉ có thể yêu cầu tái kiểm định nếu sản phẩm chưa bán được sau 60 ngày.");
+            }
         }
 
         User buyer = userRepository.findById(buyerId)
@@ -685,6 +706,14 @@ public class InspectionServiceImpl implements InspectionService {
         }
         User center = requireAppointmentCenter(order);
         InspectionAppointmentShift shift = validateAppointmentSlot(request.scheduledAt(), request.shift());
+        if (status == InspectionAppointmentStatus.COUNTERED_BY_CENTER) {
+            if (isSameAppointmentMinute(request.scheduledAt(), order.getCounterScheduledAt())) {
+                throw new BadRequestException("Thời gian bạn chọn trùng với lịch Trung tâm vừa đề xuất; hãy chọn lịch khác hoặc bấm đồng ý lịch này");
+            }
+            if (isSameAppointmentMinute(request.scheduledAt(), order.getAppointmentScheduledAt())) {
+                throw new BadRequestException("Lịch hẹn mới phải khác thời gian bạn đã đề xuất trước đó");
+            }
+        }
 
         order.setAppointmentScheduledAt(request.scheduledAt());
         order.setAppointmentShift(shift);
@@ -793,6 +822,11 @@ public class InspectionServiceImpl implements InspectionService {
         notifyAppointmentSeller(order, "Vui lòng đặt lại lịch kiểm định tại nhà",
                 "Trung tâm đã từ chối lịch hẹn. Lý do: " + reason);
         return inspectionOrderMapper.toResponse(order);
+    }
+
+    private static boolean isSameAppointmentMinute(Instant first, Instant second) {
+        return first != null && second != null
+                && first.truncatedTo(ChronoUnit.MINUTES).equals(second.truncatedTo(ChronoUnit.MINUTES));
     }
 
     private InspectionOrder loadAppointmentOrder(UUID orderId) {
@@ -971,9 +1005,9 @@ public class InspectionServiceImpl implements InspectionService {
         var profile = seller.getProfile();
         String phone = (contact != null && StringUtils.hasText(contact.phone())) ? contact.phone() : (profile != null ? profile.getPhone() : null);
         String name = (contact != null && StringUtils.hasText(contact.name())) ? contact.name() : (profile != null ? profile.getFullName() : null);
-        String address = (contact != null && StringUtils.hasText(contact.address())) ? contact.address() : null;
-        BigDecimal lat = contact != null ? contact.latitude() : null;
-        BigDecimal lng = contact != null ? contact.longitude() : null;
+        String address = (contact != null && StringUtils.hasText(contact.address())) ? contact.address() : formatProfileAddress(profile);
+        BigDecimal lat = contact != null ? contact.latitude() : (profile != null && profile.getLatitude() != null ? BigDecimal.valueOf(profile.getLatitude()) : null);
+        BigDecimal lng = contact != null ? contact.longitude() : (profile != null && profile.getLongitude() != null ? BigDecimal.valueOf(profile.getLongitude()) : null);
         return new ShippingAddress(name, phone, address, lat, lng);
     }
 
@@ -1255,7 +1289,7 @@ public class InspectionServiceImpl implements InspectionService {
     @Transactional(readOnly = true)
     public List<InspectionOrderResponse> getMyOrders(UUID inspectorId) {
         return inspectionOrderRepository.findByInspectorIdOrderByCreatedAtDesc(inspectorId).stream()
-                .map(inspectionOrderMapper::toResponse)
+                .map(this::toOrderDetail)
                 .collect(Collectors.toList());
     }
 

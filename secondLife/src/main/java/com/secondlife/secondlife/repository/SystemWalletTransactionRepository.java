@@ -87,6 +87,8 @@ public interface SystemWalletTransactionRepository extends JpaRepository<SystemW
 
     boolean existsByInspectionOrderId(UUID inspectionOrderId);
 
+    boolean existsByShipmentIdAndType(UUID shipmentId, SystemWalletTransactionType type);
+
     @Query("""
             SELECT COALESCE(SUM(t.heldDelta), 0) AS held, COALESCE(SUM(t.shippingDelta), 0) AS shipping
             FROM SystemWalletTransaction t

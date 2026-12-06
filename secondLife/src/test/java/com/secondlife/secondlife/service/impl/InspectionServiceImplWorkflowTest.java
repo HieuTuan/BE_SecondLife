@@ -485,6 +485,95 @@ class InspectionServiceImplWorkflowTest {
     }
 
     @Test
+    @DisplayName("WP-1b: Chặn buyer yêu cầu kiểm định lại nếu lần kiểm định đạt chuẩn chưa quá 60 ngày")
+    void testRequestInspectionThrowsConflictWithin60DaysOfPassedInspection() {
+        when(postRepository.findByIdForUpdate(post.getId())).thenReturn(Optional.of(post));
+        when(inspectionOrderRepository.findActiveByPostId(post.getId())).thenReturn(Optional.empty());
+        Instant passedAt = Instant.now().minus(15, ChronoUnit.DAYS);
+        when(inspectionOrderRepository.findLatestListingInspections(List.of(post.getId())))
+                .thenReturn(List.of(listingInspection(post.getId(), passedAt)));
+
+        InspectionBuyRequest req = new InspectionBuyRequest(
+                post.getId(),
+                InspectionOrderType.AT_CENTER,
+                InspectionFeePayer.BUYER_PAYS,
+                true,
+                null,
+                null,
+                null,
+                null,
+                null, null, null, null, UUID.randomUUID()
+        );
+
+        assertThrows(ConflictException.class, () -> service.requestInspection(buyer.getId(), req));
+        verify(inspectionOrderRepository, never()).save(any());
+    }
+
+    @Test
+    @DisplayName("WP-1c: Cho phép buyer yêu cầu tái kiểm định nếu sản phẩm chưa bán sau 60 ngày")
+    void testRequestInspectionAllowedAfter60DaysOfPassedInspection() {
+        when(postRepository.findByIdForUpdate(post.getId())).thenReturn(Optional.of(post));
+        when(inspectionOrderRepository.findActiveByPostId(post.getId())).thenReturn(Optional.empty());
+        Instant passedAt = Instant.now().minus(61, ChronoUnit.DAYS);
+        when(inspectionOrderRepository.findLatestListingInspections(List.of(post.getId())))
+                .thenReturn(List.of(listingInspection(post.getId(), passedAt)));
+        when(userRepository.findById(buyer.getId())).thenReturn(Optional.of(buyer));
+        when(inspectionPricingService.calculateQuote(any())).thenReturn(InspectionQuoteResponse.builder()
+                .baseInspectionFee(new BigDecimal("200000"))
+                .shippingToCenterFee(new BigDecimal("30000"))
+                .returnShippingReserveFee(new BigDecimal("30000"))
+                .atCenterTotalFee(new BigDecimal("260000"))
+                .build());
+        when(inspectionOrderRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+
+        InspectionBuyRequest req = new InspectionBuyRequest(
+                post.getId(),
+                InspectionOrderType.AT_CENTER,
+                InspectionFeePayer.BUYER_PAYS,
+                true,
+                null,
+                null,
+                null,
+                null,
+                null, null, null, null, UUID.randomUUID()
+        );
+
+        service.requestInspection(buyer.getId(), req);
+        verify(inspectionOrderRepository).save(argThat(saved ->
+                saved.getPost().equals(post) && saved.getBuyer().equals(buyer)
+        ));
+    }
+
+    private InspectionOrderRepository.ListingInspection listingInspection(UUID postId, Instant inspectedAt) {
+        return new InspectionOrderRepository.ListingInspection() {
+            @Override
+            public UUID getPostId() {
+                return postId;
+            }
+
+            @Override
+            public String getTamperSealId() {
+                return "SL-SEAL-60D";
+            }
+
+            @Override
+            public String getConditionGrade() {
+                return "Good";
+            }
+
+            @Override
+            public String getInspectionMethod() {
+                return "AT_HOME";
+            }
+
+            @Override
+            public Instant getInspectedAt() {
+                return inspectedAt;
+            }
+        };
+    }
+
+    @Test
     @DisplayName("WP-2: Pre-listing inspection FAILED -> Bài đăng chuyển REJECTED và quyết toán phí")
     void testPreListingInspectionFailedRejectsPostAndSettlesFees() {
         order.setInspectionScope(InspectionScope.PRE_LISTING);
@@ -649,6 +738,54 @@ class InspectionServiceImplWorkflowTest {
         assertEquals(InspectionAppointmentStatus.CONFIRMED, order.getAppointmentStatus());
         assertEquals("SCHEDULED", order.getStatus());
         assertEquals(newTime, order.getAppointmentScheduledAt());
+    }
+
+    @Test
+    void sellerReschedulingAfterCenterCounterRejectsCenterProposalOrPreviousSellerSlot() {
+        User center = new User();
+        center.setId(UUID.randomUUID());
+        center.addRole(new Role("INSPECTION_CENTER", "Center", null));
+
+        Instant originalSellerSlot = ZonedDateTime.now(ZoneId.of("Asia/Ho_Chi_Minh")).plusDays(1)
+                .withHour(8).withMinute(0).withSecond(0).withNano(0).toInstant();
+        Instant centerCounterSlot = ZonedDateTime.now(ZoneId.of("Asia/Ho_Chi_Minh")).plusDays(1)
+                .withHour(8).withMinute(30).withSecond(0).withNano(0).toInstant();
+        Instant newDifferentSlot = ZonedDateTime.now(ZoneId.of("Asia/Ho_Chi_Minh")).plusDays(1)
+                .withHour(10).withMinute(0).withSecond(0).withNano(0).toInstant();
+
+        order.setOrderType(InspectionOrderType.AT_HOME);
+        order.setInspectionScope(InspectionScope.PRE_LISTING);
+        order.setFeePayer(InspectionFeePayer.SELLER_PAYS);
+        order.setBuyerFeeShare(BigDecimal.ZERO);
+        order.setSellerFeeShare(BigDecimal.valueOf(89678));
+        order.setStatus("CONFIRMED_PENDING_DISPATCH");
+        order.setSellerPaidAt(Instant.now());
+        order.setInspectionCenter(center);
+        order.setAppointmentStatus(InspectionAppointmentStatus.COUNTERED_BY_CENTER);
+        order.setAppointmentScheduledAt(originalSellerSlot);
+        order.setAppointmentShift(InspectionAppointmentShift.MORNING);
+        order.setCounterScheduledAt(centerCounterSlot);
+        order.setCounterShift(InspectionAppointmentShift.MORNING);
+        when(inspectionOrderRepository.findByIdForUpdate(order.getId())).thenReturn(Optional.of(order));
+
+        assertThrows(BadRequestException.class, () -> service.scheduleAppointment(
+                seller.getId(),
+                order.getId(),
+                new InspectionAppointmentRequest(centerCounterSlot, InspectionAppointmentShift.MORNING, "trùng đề xuất trung tâm")
+        ));
+        assertThrows(BadRequestException.class, () -> service.scheduleAppointment(
+                seller.getId(),
+                order.getId(),
+                new InspectionAppointmentRequest(originalSellerSlot, InspectionAppointmentShift.MORNING, "trùng lịch cũ")
+        ));
+
+        service.scheduleAppointment(
+                seller.getId(),
+                order.getId(),
+                new InspectionAppointmentRequest(newDifferentSlot, InspectionAppointmentShift.MORNING, "đổi sang 10h")
+        );
+        assertEquals(InspectionAppointmentStatus.PENDING_CENTER_CONFIRMATION, order.getAppointmentStatus());
+        assertEquals(newDifferentSlot, order.getAppointmentScheduledAt());
     }
 
     @Test
