@@ -249,6 +249,9 @@ public class InspectionServiceImpl implements InspectionService {
             throw new BadRequestException("Bạn không thể tạo yêu cầu kiểm định cho bài đăng của chính mình");
         }
 
+        if ("INACTIVE".equals(post.getStatus())) {
+            throw new ConflictException("Sản phẩm đang tạm ngừng bán");
+        }
         if (!"ACTIVE".equals(post.getStatus()) && !"RESERVED".equals(post.getStatus())) {
             throw new BadRequestException("Bài đăng hiện không ở trạng thái sẵn sàng để giao dịch");
         }

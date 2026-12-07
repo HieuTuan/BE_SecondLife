@@ -6,6 +6,7 @@ import com.secondlife.secondlife.dto.request.MarketplaceListingFilter;
 import com.secondlife.secondlife.dto.request.PostInitRequest;
 import com.secondlife.secondlife.dto.request.PostSubmitRequest;
 import com.secondlife.secondlife.dto.request.ReclassifyListingItemRequest;
+import com.secondlife.secondlife.dto.request.SetListingPausedRequest;
 import com.secondlife.secondlife.dto.request.UpdateDraftRequest;
 import com.secondlife.secondlife.dto.response.MarketplaceListingResponse;
 import com.secondlife.secondlife.dto.response.PostDto;
@@ -184,6 +185,17 @@ public class PostController {
             @PathVariable UUID postId) {
         UUID userId = currentUserProvider.resolveUserId(userDetails);
         return ResponseEntity.ok(postService.getMyPostDetail(userId, postId));
+    }
+
+    @PatchMapping("/my-posts/{postId}/availability")
+    @PreAuthorize("hasAuthority('LISTING_CREATE_SELF')")
+    @Operation(summary = "Tạm ngừng hoặc mở bán lại bài đăng của chính mình")
+    public ResponseEntity<PostDto> setListingPaused(
+            @AuthenticationPrincipal CustomUserDetails principal,
+            @PathVariable UUID postId,
+            @Valid @RequestBody SetListingPausedRequest request) {
+        return ResponseEntity.ok(postService.setListingPaused(
+                currentUserProvider.resolveUserId(principal), postId, request.paused()));
     }
 
     @PatchMapping("/my-posts/{postId}/item")

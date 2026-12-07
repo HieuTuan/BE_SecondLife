@@ -98,9 +98,12 @@ public class NegotiationServiceImpl implements NegotiationService {
     @Override
     @Transactional
     public NegotiationResponseDTO createNegotiation(UUID buyerId, NegotiationRequestDTO requestDTO) {
-        Post post = postRepository.findById(requestDTO.postId())
+        Post post = postRepository.findByIdForUpdate(requestDTO.postId())
                 .orElseThrow(() -> new NotFoundException("Post not found"));
 
+        if ("INACTIVE".equals(post.getStatus())) {
+            throw new ConflictException("Sản phẩm đang tạm ngừng bán");
+        }
         if (!"ACTIVE".equals(post.getStatus())) {
             throw new BadRequestException("Post is not active for negotiation");
         }
@@ -163,13 +166,16 @@ public class NegotiationServiceImpl implements NegotiationService {
     @Override
     @Transactional
     public NegotiationResponseDTO createSellerCounterOffer(UUID sellerId, SellerCounterOfferRequestDTO requestDTO) {
-        Post post = postRepository.findById(requestDTO.postId())
+        Post post = postRepository.findByIdForUpdate(requestDTO.postId())
                 .orElseThrow(() -> new NotFoundException("Post not found"));
 
         if (!post.getUser().getId().equals(sellerId)) {
             throw new BadRequestException("You are not the seller of this post");
         }
 
+        if ("INACTIVE".equals(post.getStatus())) {
+            throw new ConflictException("Sản phẩm đang tạm ngừng bán");
+        }
         if (!"ACTIVE".equals(post.getStatus())) {
             throw new BadRequestException("Post is not active for negotiation");
         }
@@ -232,6 +238,9 @@ public class NegotiationServiceImpl implements NegotiationService {
                 .orElseThrow(() -> new NotFoundException("Post not found"));
         postRepository.refreshManaged(post);
         negotiationRepository.refreshManaged(negotiation);
+        if ("INACTIVE".equals(post.getStatus())) {
+            throw new ConflictException("Sản phẩm đang tạm ngừng bán");
+        }
         if (!"ACTIVE".equals(post.getStatus())) {
             throw new ConflictException("Post is reserved, awaiting payment or no longer available");
         }

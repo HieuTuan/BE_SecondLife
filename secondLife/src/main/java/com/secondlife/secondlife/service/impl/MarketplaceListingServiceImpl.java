@@ -186,6 +186,7 @@ public class MarketplaceListingServiceImpl implements MarketplaceListingService 
         Post post = posts.findById(postId)
                 .orElseThrow(() -> new NotFoundException("Listing not found"));
         if (!"ACTIVE".equals(post.getStatus())
+                && !"INACTIVE".equals(post.getStatus())
                 && !"RESERVED".equals(post.getStatus())
                 && !"RETURNING".equals(post.getStatus())) {
             throw new NotFoundException("Listing is not available for purchase");

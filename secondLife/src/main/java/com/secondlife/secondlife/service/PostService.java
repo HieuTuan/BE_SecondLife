@@ -49,6 +49,7 @@ public interface PostService {
 
     PostDto getMyPostDetail(UUID userId, UUID postId);
 
+    PostDto setListingPaused(UUID userId, UUID postId, boolean paused);
     PostDto reclassifyItem(UUID userId, UUID postId, UUID itemId);
 
     Page<PostDto> getMyPosts(UUID userId, Pageable pageable);

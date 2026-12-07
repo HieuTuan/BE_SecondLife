@@ -64,18 +64,22 @@ All elevated attributes and privilege booleans must be false; the only reachable
 
 ## 5. Activate the optional Spring profile in staging
 
-Provide these values through deployment secrets/environment settings (do not edit or commit `.env`):
+Supply the base settings listed in the ENV template as well as the runtime settings below through deployment environment variables or the secret store (do not edit or commit `.env`):
 
 | Variable | Purpose |
 | --- | --- |
 | `SPRING_PROFILES_ACTIVE=runtime` | Activates the optional profile; combine with other required profiles when appropriate. |
-| `APP_DB_SCHEMA` | Application schema; defaults to `public`. |
+| APP_DB_SCHEMA | Application schema, typically public. |
+| RUNTIME_JPA_DDL_AUTO=validate | Validates the schema without changing it. |
+| RUNTIME_SQL_INIT_MODE=never | Disables Spring SQL script initialization. |
+| RUNTIME_FLYWAY_ENABLED=true | Enables Flyway migrations. |
+| RUNTIME_FLYWAY_OUT_OF_ORDER=true | Preserves the existing out-of-order migration policy. |
 | `RUNTIME_DB_URL` | JDBC URL for the application connection. |
 | `RUNTIME_DB_USERNAME` / `RUNTIME_DB_PASSWORD` | Separate non-owner application login credentials. |
 | `MIGRATION_DB_URL` | JDBC URL for the **same database**, using the migration endpoint as needed. |
 | `MIGRATION_DB_USERNAME` / `MIGRATION_DB_PASSWORD` | Schema owner/migrator credentials used only by Flyway's datasource. |
 
-The profile fixes Hibernate to `ddl-auto=validate`, disables script initialization, enables Flyway, and supplies all three Flyway datasource properties explicitly. It does not fall back to runtime credentials for migrations. Check startup logs and database activity to confirm Flyway connects as the owner while Hikari/JPA connect as the application login. Confirm Hibernate validation succeeds, then run the normal account, authentication, wallet, credit, payment, order/escrow, withdrawal, and cleanup smoke tests. If validation exposes existing schema/entity drift, supply a reviewed owner migration; do not switch Hibernate back to `update` to hide it.
+With the environment values above, the runtime profile sets Hibernate to `ddl-auto=validate`, disables script initialization, enables Flyway, and supplies all three Flyway datasource properties explicitly. It does not fall back to runtime credentials for migrations. Check startup logs and database activity to confirm Flyway connects as the owner while Hikari/JPA connect as the application login. Confirm Hibernate validation succeeds, then run the normal account, authentication, wallet, credit, payment, order/escrow, withdrawal, and cleanup smoke tests. If validation exposes existing schema/entity drift, supply a reviewed owner migration; do not switch Hibernate back to `update` to hide it.
 
 Known pre-existing drift: `FraudFlag` maps `fraud_flags`, but V1–V64 contain no migration creating that table. A database previously maintained by Hibernate may already have it; a database built solely from these migrations will not. Review this mapping and supply the appropriate schema migration before expecting a fresh database to pass full Hibernate validation. This change does not silently create or delete an unused business table to mask that existing mismatch.
 

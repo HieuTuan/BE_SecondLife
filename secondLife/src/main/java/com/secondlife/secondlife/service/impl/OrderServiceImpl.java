@@ -168,6 +168,9 @@ public class OrderServiceImpl implements OrderService {
 
         reputation.requireSellingAllowed(post.getUser().getId());
 
+        if ("INACTIVE".equals(post.getStatus())) {
+            throw new ConflictException("Sản phẩm đang tạm ngừng bán");
+        }
         if (!"ACTIVE".equals(post.getStatus()) && !"RESERVED".equals(post.getStatus())) {
             throw new ConflictException("Post is not available for purchase");
         }

@@ -1,5 +1,8 @@
 package com.secondlife.secondlife.integration;
 
+import com.secondlife.secondlife.exception.ConflictException;
+import com.secondlife.secondlife.exception.ForbiddenException;
+import com.secondlife.secondlife.service.IdentityAccessService;
 import com.secondlife.secondlife.service.MarketplaceListingService;
 import com.secondlife.secondlife.service.PostService;
 import jakarta.persistence.EntityManagerFactory;
@@ -17,19 +20,29 @@ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import static org.hamcrest.Matchers.nullValue;
+import static org.mockito.Mockito.when;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -39,7 +52,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest
 @AutoConfigureMockMvc
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
-@TestPropertySource(locations = "classpath:application-test.properties", properties = {
+@ActiveProfiles("test")
+@TestPropertySource(properties = {
         "spring.flyway.enabled=true", "spring.jpa.hibernate.ddl-auto=update",
         "app.seeder.enabled=true", "app.catalog.seed-enabled=true",
         "spring.jpa.properties.hibernate.generate_statistics=true",
@@ -61,7 +75,9 @@ class MarketplaceListingQueryIntegrationTest {
     @Autowired PostService postService;
     @Autowired MockMvc mvc;
     @Autowired JdbcTemplate jdbc;
+    @Autowired PlatformTransactionManager transactions;
     @Autowired EntityManagerFactory entityManagerFactory;
+    @MockitoBean IdentityAccessService identityAccess;
     @MockitoBean(name = "ollamaChatModel") ChatModel ollama;
     @MockitoBean(name = "googleGenAiChatModel") ChatModel google;
 
@@ -110,6 +126,68 @@ class MarketplaceListingQueryIntegrationTest {
         }
         long statements = entityManagerFactory.unwrap(SessionFactory.class).getStatistics().getPrepareStatementCount();
         assertEquals(4, statements, "Expected page, count, batched images and batched inspections");
+    }
+
+    @Test void pausingAndResumingPreservesPublicDetailAndInspectionDate() throws Exception {
+        UUID postId = activeIds.getFirst();
+        addInspection(postId, sellerId, "COMPLETED", "existing-seal", "A", 1);
+        var initial = service.get(postId);
+        when(identityAccess.hasAnyRole(sellerId, Set.of("SELLER", "ADMIN"))).thenReturn(true);
+
+        assertThrows(ForbiddenException.class, () -> postService.setListingPaused(UUID.randomUUID(), postId, true));
+        assertEquals("INACTIVE", postService.setListingPaused(sellerId, postId, true).status());
+        assertEquals("INACTIVE", postService.setListingPaused(sellerId, postId, true).status());
+        assertEquals(7, service.list(categoryId, null, PageRequest.of(0, 10)).getTotalElements());
+        mvc.perform(get("/api/v1/posts/{postId}", postId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("INACTIVE"));
+        assertNotNull(initial.inspectedAt());
+        assertEquals(initial.inspectedAt(), service.get(postId).inspectedAt());
+
+        assertEquals("ACTIVE", postService.setListingPaused(sellerId, postId, false).status());
+        assertEquals(8, service.list(categoryId, null, PageRequest.of(0, 10)).getTotalElements());
+        assertEquals(initial.inspectedAt(), service.get(postId).inspectedAt());
+    }
+
+    @Test void reservedOrInspectedListingWithWorkInProgressCannotBePaused() {
+        UUID reserved = activeIds.get(0);
+        UUID inspecting = activeIds.get(1);
+        jdbc.update("UPDATE posts SET status = 'RESERVED' WHERE id = ?", reserved);
+        addInspection(inspecting, sellerId, "INSPECTING", null, null, 1);
+
+        assertThrows(ConflictException.class, () -> postService.setListingPaused(sellerId, reserved, true));
+        assertThrows(ConflictException.class, () -> postService.setListingPaused(sellerId, inspecting, true));
+        assertEquals("RESERVED", sellerPostStatus(reserved));
+        assertEquals("ACTIVE", sellerPostStatus(inspecting));
+    }
+
+    @Test void pauseWaitsForAnOrderInTheTransactionThatLockedTheListing() throws Exception {
+        UUID postId = activeIds.getFirst();
+        UUID buyerId = UUID.randomUUID();
+        jdbc.update("INSERT INTO users(id, email, password_hash) VALUES (?, ?, 'test-hash')",
+                buyerId, buyerId + "@example.test");
+        try (var worker = Executors.newSingleThreadExecutor()) {
+            var started = new CountDownLatch(1);
+            var pause = new TransactionTemplate(transactions).execute(transaction -> {
+                jdbc.queryForObject("SELECT id FROM posts WHERE id = ? FOR UPDATE", UUID.class, postId);
+                var pending = worker.submit(() -> {
+                    started.countDown();
+                    return postService.setListingPaused(sellerId, postId, true);
+                });
+                assertDoesNotThrow(() -> assertTrue(started.await(5, TimeUnit.SECONDS)));
+                assertThrows(TimeoutException.class, () -> pending.get(300, TimeUnit.MILLISECONDS));
+                jdbc.update("""
+                        INSERT INTO orders(id, post_id, buyer_id, seller_id, final_price,
+                                           status, escrow_status, created_at, updated_at)
+                        VALUES (?, ?, ?, ?, 100000, 'PROCESSING', 'HELD', now(), now())
+                        """, UUID.randomUUID(), postId, buyerId, sellerId);
+                return pending;
+            });
+            var failure = assertThrows(ExecutionException.class, () -> pause.get(5, TimeUnit.SECONDS));
+            assertInstanceOf(ConflictException.class, failure.getCause());
+            assertEquals("Sản phẩm đang có đơn hàng chưa hoàn tất", failure.getCause().getMessage());
+        }
+        assertEquals("ACTIVE", sellerPostStatus(postId));
     }
 
     @Test void listingDetailLoadsImagesInspectionAndReturnStatusInThreeQueries() {

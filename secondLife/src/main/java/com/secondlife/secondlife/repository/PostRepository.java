@@ -86,6 +86,18 @@ public interface PostRepository extends JpaRepository<Post, UUID>, JpaSpecificat
             """)
     List<UUID> findReclassifiableIds(@Param("ids") Collection<UUID> ids);
 
+    @Query("""
+            select count(o) > 0 from Order o
+            where o.post.id = :postId
+              and (o.status not in (
+                    com.secondlife.secondlife.enums.OrderStatus.COMPLETED,
+                    com.secondlife.secondlife.enums.OrderStatus.CANCELLED)
+                or o.escrowStatus in (
+                    com.secondlife.secondlife.enums.EscrowStatus.HELD,
+                    com.secondlife.secondlife.enums.EscrowStatus.FROZEN))
+            """)
+    boolean hasUnfinishedOrder(@Param("postId") UUID postId);
+
     long countByUser_IdAndStatusIn(UUID userId, Collection<String> statuses);
     long countByUser_IdAndPublishedAtAfter(UUID userId, Instant since);
     @Lock(LockModeType.PESSIMISTIC_WRITE)

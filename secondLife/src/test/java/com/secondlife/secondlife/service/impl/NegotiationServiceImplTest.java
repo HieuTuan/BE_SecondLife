@@ -44,7 +44,7 @@ class NegotiationServiceImplTest {
         var chatService = mock(ChatService.class);
         User buyer = user();
         Post post = post(user());
-        when(posts.findById(post.getId())).thenReturn(Optional.of(post));
+        when(posts.findByIdForUpdate(post.getId())).thenReturn(Optional.of(post));
         when(users.findById(buyer.getId())).thenReturn(Optional.of(buyer));
         when(negotiations.countRejectedNegotiations(post.getId(), buyer.getId())).thenReturn(1L);
         when(negotiations.findMaxRejectedPrice(post.getId(), buyer.getId())).thenReturn(Optional.empty());
@@ -120,7 +120,7 @@ class NegotiationServiceImplTest {
         User buyer = user();
         Post post = post(seller);
 
-        when(posts.findById(post.getId())).thenReturn(Optional.of(post));
+        when(posts.findByIdForUpdate(post.getId())).thenReturn(Optional.of(post));
         when(users.findById(buyer.getId())).thenReturn(Optional.of(buyer));
         when(negotiations.findByPostIdAndBuyerIdAndStatusIn(eq(post.getId()), eq(buyer.getId()), any()))
                 .thenReturn(List.of());
@@ -170,7 +170,7 @@ class NegotiationServiceImplTest {
         User buyer = user();
         Post post = post(seller);
 
-        when(posts.findById(post.getId())).thenReturn(Optional.of(post));
+        when(posts.findByIdForUpdate(post.getId())).thenReturn(Optional.of(post));
         when(users.findById(buyer.getId())).thenReturn(Optional.of(buyer));
         when(negotiations.findByPostIdAndBuyerIdAndStatusIn(eq(post.getId()), eq(buyer.getId()), any()))
                 .thenReturn(List.of());
@@ -299,7 +299,7 @@ class NegotiationServiceImplTest {
         accepted.setProposedByRole("BUYER");
         accepted.setExpiredAt(Instant.now().plus(12, ChronoUnit.HOURS));
 
-        when(posts.findById(post.getId())).thenReturn(Optional.of(post));
+        when(posts.findByIdForUpdate(post.getId())).thenReturn(Optional.of(post));
         when(users.findById(buyer.getId())).thenReturn(Optional.of(buyer));
         when(negotiations.findByPostIdAndBuyerIdAndStatusIn(eq(post.getId()), eq(buyer.getId()), any()))
                 .thenReturn(List.of(accepted));
@@ -368,7 +368,7 @@ class NegotiationServiceImplTest {
         oldExpired.setProposedByRole("BUYER");
         oldExpired.setExpiredAt(Instant.now().minus(1, ChronoUnit.HOURS));
 
-        when(posts.findById(post.getId())).thenReturn(Optional.of(post));
+        when(posts.findByIdForUpdate(post.getId())).thenReturn(Optional.of(post));
         when(users.findById(buyer.getId())).thenReturn(Optional.of(buyer));
         when(negotiations.findByPostIdAndBuyerIdAndStatusIn(eq(post.getId()), eq(buyer.getId()), any()))
                 .thenReturn(List.of(oldExpired));

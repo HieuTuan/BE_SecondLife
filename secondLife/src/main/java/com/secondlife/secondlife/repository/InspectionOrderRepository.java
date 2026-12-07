@@ -130,6 +130,14 @@ public interface InspectionOrderRepository extends JpaRepository<InspectionOrder
     @Query("SELECT o FROM InspectionOrder o WHERE o.post.id = :postId AND o.status NOT IN ('CANCELLED', 'FAILED', 'PAYMENT_EXPIRED', 'COMPLETED') ORDER BY o.createdAt DESC")
     Optional<InspectionOrder> findActiveByPostId(@Param("postId") UUID postId);
 
+    @Query("""
+            select count(o) > 0 from InspectionOrder o
+            where o.post.id = :postId
+              and (o.status not in ('CANCELLED', 'FAILED', 'PAYMENT_EXPIRED', 'COMPLETED', 'REJECTED')
+                or o.appealStatus = com.secondlife.secondlife.enums.InspectionAppealStatus.PENDING_REVIEW)
+            """)
+    boolean hasOngoingInspection(@Param("postId") UUID postId);
+
     Optional<InspectionOrder> findByOrderId(UUID orderId);
 
     @Query(value = """

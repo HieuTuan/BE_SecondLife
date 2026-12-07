@@ -680,7 +680,7 @@ public class PostServiceImpl implements PostService {
 
         var matches = new ArrayList<UUID>();
         for (Post other : postRepository.findByIdNotAndStatusIn(postId,
-                List.of("ACTIVE", "PENDING_INSPECTION", "PENDING", "READY_TO_PUBLISH"))) {
+                List.of("ACTIVE", "INACTIVE", "PENDING_INSPECTION", "PENDING", "READY_TO_PUBLISH"))) {
             boolean sameImage = !Collections.disjoint(post.getImageFingerprints(), other.getImageFingerprints());
             boolean visuallySimilar = post.getImages().stream().anyMatch(image -> other.getImages().stream().anyMatch(candidate ->
                     imageSimilarity.similar(image.getPerceptualFingerprint(), candidate.getPerceptualFingerprint())));
@@ -877,6 +877,43 @@ public class PostServiceImpl implements PostService {
         boolean reclassify = !returning && canOfferReclassification(post)
                 && !postRepository.findReclassifiableIds(List.of(postId)).isEmpty();
         return toSellerPost(post, reclassify, returning);
+    }
+
+    @Override
+    @Transactional
+    public PostDto setListingPaused(UUID userId, UUID postId, boolean paused) {
+        Post post = listingAccess.owned(userId, postId, true);
+        String target = paused ? "INACTIVE" : "ACTIVE";
+        if (target.equals(post.getStatus())) {
+            return getMyPostDetail(userId, postId);
+        }
+
+        if (Set.of("RESERVED", "PAYMENT_PENDING").contains(post.getStatus())) {
+            throw new ConflictException("Sản phẩm đang được giữ chỗ hoặc chờ thanh toán");
+        }
+        String source = paused ? "ACTIVE" : "INACTIVE";
+        if (!source.equals(post.getStatus())) {
+            throw new ConflictException(paused
+                    ? "Chỉ có thể tạm ngừng tin đang bán"
+                    : "Chỉ có thể mở bán lại tin đang tạm ngừng");
+        }
+        if (postRepository.isAwaitingHubReturn(postId)) {
+            throw new ConflictException("Sản phẩm đang được hoàn về người bán");
+        }
+        if (postRepository.hasUnfinishedOrder(postId)) {
+            throw new ConflictException("Sản phẩm đang có đơn hàng chưa hoàn tất");
+        }
+        if (inspectionOrderRepository.hasOngoingInspection(postId)) {
+            throw new ConflictException("Sản phẩm đang có yêu cầu kiểm định chưa hoàn tất");
+        }
+        if (!paused) {
+            listingAccess.requireVerifiedSeller(userId);
+        }
+
+        // Preserve publication and inspection history, including the re-inspection cooldown.
+        post.setStatus(target);
+        postRepository.save(post);
+        return getMyPostDetail(userId, postId);
     }
 
     @Override
