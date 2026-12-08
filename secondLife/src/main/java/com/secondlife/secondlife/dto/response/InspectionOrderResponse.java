@@ -114,7 +114,9 @@ public record InspectionOrderResponse(
     @JsonInclude(JsonInclude.Include.NON_NULL)
     @Schema(description = "Settled amount credited to the authenticated inspection center in VND. "
             + "Zero means the settlement allocated no payout. Omitted when no settlement belongs to this center.")
-    BigDecimal centerPayoutAmount
+    BigDecimal centerPayoutAmount,
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    BigDecimal returnTopUpCollected
 ) {
     @JsonProperty("customerStatus")
     public String customerStatus() {

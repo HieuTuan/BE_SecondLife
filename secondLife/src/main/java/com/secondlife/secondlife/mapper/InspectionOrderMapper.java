@@ -6,6 +6,7 @@ import com.secondlife.secondlife.dto.request.ShippingAddress;
 import com.secondlife.secondlife.dto.response.InspectionOrderResponse;
 import com.secondlife.secondlife.entity.InspectionOrder;
 import com.secondlife.secondlife.entity.User;
+import com.secondlife.secondlife.repository.InspectionFeeSettlementRepository;
 import com.secondlife.secondlife.repository.ShippingPickupAddressRepository;
 
 import org.mapstruct.Mapper;
@@ -22,18 +23,21 @@ public class InspectionOrderMapper {
     private final Delegate delegate;
     private final ShippingPickupAddressRepository shippingPickupAddressRepository;
     private final ObjectMapper objectMapper;
+    private final InspectionFeeSettlementRepository inspectionFeeSettlementRepository;
 
     public InspectionOrderMapper(Delegate delegate) {
-        this(delegate, null, null);
+        this(delegate, null, null, null);
     }
 
     @Autowired
     public InspectionOrderMapper(Delegate delegate,
                                  @Autowired(required = false) ShippingPickupAddressRepository shippingPickupAddressRepository,
-                                 @Autowired(required = false) ObjectMapper objectMapper) {
+                                 @Autowired(required = false) ObjectMapper objectMapper,
+                                 @Autowired(required = false) InspectionFeeSettlementRepository inspectionFeeSettlementRepository) {
         this.delegate = delegate;
         this.shippingPickupAddressRepository = shippingPickupAddressRepository;
         this.objectMapper = objectMapper;
+        this.inspectionFeeSettlementRepository = inspectionFeeSettlementRepository;
     }
 
     public InspectionOrderResponse toResponse(InspectionOrder order) {
@@ -94,7 +98,22 @@ public class InspectionOrderMapper {
             }
         }
 
-        return delegate.toResponse(order, sellerContact, buyerContact, centerContact, centerPayoutAmount);
+        BigDecimal returnTopUpCollected = null;
+        if (order != null && order.getId() != null && inspectionFeeSettlementRepository != null) {
+            var settlement = inspectionFeeSettlementRepository.findByInspectionOrderId(order.getId()).orElse(null);
+            if (settlement != null) {
+                BigDecimal buyerReturn = settlement.getReturnBuyerCollected() != null
+                        ? settlement.getReturnBuyerCollected() : BigDecimal.ZERO;
+                BigDecimal sellerReturn = settlement.getReturnSellerCollected() != null
+                        ? settlement.getReturnSellerCollected() : BigDecimal.ZERO;
+                BigDecimal sum = buyerReturn.add(sellerReturn);
+                if (sum.signum() > 0) {
+                    returnTopUpCollected = sum;
+                }
+            }
+        }
+
+        return delegate.toResponse(order, sellerContact, buyerContact, centerContact, centerPayoutAmount, returnTopUpCollected);
     }
 
     protected String partyName(User user) {
@@ -145,9 +164,10 @@ public class InspectionOrderMapper {
         @Mapping(target = "finalPaymentRequired", expression = "java(resolveFinalPaymentRequired(order))")
         @Mapping(target = "videoCleanedMessage", expression = "java(cleanedMessage(order.getVideoCleanupStatus()))")
         @Mapping(target = "centerPayoutAmount", source = "centerPayoutAmount")
+        @Mapping(target = "returnTopUpCollected", source = "returnTopUpCollected")
         InspectionOrderResponse toResponse(InspectionOrder order, ShippingAddress sellerContact,
                                            ShippingAddress buyerContact, ShippingAddress centerContact,
-                                           BigDecimal centerPayoutAmount);
+                                           BigDecimal centerPayoutAmount, BigDecimal returnTopUpCollected);
 
         default String contactName(ShippingAddress contact, User user) {
             return contact != null && contact.name() != null && !contact.name().isBlank()
