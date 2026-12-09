@@ -25,6 +25,7 @@ public record PostDto(
     String aiDescription,
     BigDecimal aiSuggestedPrice,
     String rejectionReason,
+    @JsonInclude(JsonInclude.Include.NON_NULL) String reviewReason,
     Boolean listingCreditCharged,
     Integer shippingWeight,
     Integer shippingLength,
