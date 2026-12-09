@@ -3,6 +3,7 @@ package com.secondlife.secondlife.controller;
 import com.secondlife.secondlife.common.ApiResponse;
 import com.secondlife.secondlife.common.PageResponse;
 import com.secondlife.secondlife.dto.request.FundReconciliationUpdateRequest;
+import com.secondlife.secondlife.dto.request.FundSourceAssignAccountRequest;
 import com.secondlife.secondlife.dto.request.FundSourceStatusUpdateRequest;
 import com.secondlife.secondlife.dto.request.PlatformFundSourceAccountRequest;
 import com.secondlife.secondlife.dto.response.FundFlowSummaryResponse;
@@ -162,5 +163,16 @@ public class AdminFundSourceController {
         UUID adminId = currentUserProvider.resolveUserId(userDetails);
         return ApiResponse.success("Cập nhật trạng thái đối soát thành công",
                 fundSourceService.updateReconciliationStatus(id, request, adminId));
+    }
+
+    @PatchMapping("/fund-flows/transactions/{id}/source-account")
+    @Operation(summary = "Admin gán bổ sung tài khoản nguồn cho giao dịch đang ở trạng thái NOT_RECORDED")
+    public ApiResponse<FundSourceTransactionResponse> assignSourceAccount(
+            @AuthenticationPrincipal CustomUserDetails userDetails,
+            @PathVariable UUID id,
+            @Valid @RequestBody FundSourceAssignAccountRequest request) {
+        UUID adminId = currentUserProvider.resolveUserId(userDetails);
+        return ApiResponse.success("Gán tài khoản nguồn thành công",
+                fundSourceService.assignSourceAccountToTransaction(id, request, adminId));
     }
 }

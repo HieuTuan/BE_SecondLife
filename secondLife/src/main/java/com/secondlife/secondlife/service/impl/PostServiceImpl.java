@@ -205,6 +205,11 @@ public class PostServiceImpl implements PostService {
                 throw new BadRequestException("itemId does not belong to categoryId");
         }
 
+        if (request.shippingLength() != null && request.shippingWidth() != null
+                && request.shippingLength() < request.shippingWidth()) {
+            throw new BadRequestException("Shipping length must be greater than or equal to shipping width");
+        }
+
         if (postRepository.countByUser_IdAndStatusIn(userId, List.of("DRAFT", "REJECTED", "PENDING", "PENDING_INSPECTION", "READY_TO_PUBLISH")) >= maxUnfinishedDrafts)
             throw new ConflictException("Maximum " + maxUnfinishedDrafts + " unfinished drafts; finish an existing draft first");
 
@@ -236,6 +241,10 @@ public class PostServiceImpl implements PostService {
                 p.setCategoryId(request.categoryId());
                 p.setItemId(request.itemId());
                 p.setBrand(declaredBrand);
+                if (request.shippingWeight() != null) p.setShippingWeight(request.shippingWeight());
+                if (request.shippingLength() != null) p.setShippingLength(request.shippingLength());
+                if (request.shippingWidth() != null) p.setShippingWidth(request.shippingWidth());
+                if (request.shippingHeight() != null) p.setShippingHeight(request.shippingHeight());
                 p.setStatus("DRAFT");
                 p.getImages().addAll(postImages);
                 p.setImageContentReviewedAt(Instant.now());
@@ -1005,10 +1014,10 @@ public class PostServiceImpl implements PostService {
         Post post = listingAccess.owned(userId, postId, true);
         listingAccess.requireDraft(post);
 
-        post.setTitle(request.title());
-        post.setDescription(request.description());
-        post.setItemCondition(request.itemCondition());
-        post.setPrice(request.price());
+        if (request.title() != null) post.setTitle(request.title());
+        if (request.description() != null) post.setDescription(request.description());
+        if (request.itemCondition() != null) post.setItemCondition(request.itemCondition());
+        if (request.price() != null) post.setPrice(request.price());
 
         if (request.shippingWeight() != null) post.setShippingWeight(request.shippingWeight());
         if (request.shippingLength() != null) post.setShippingLength(request.shippingLength());

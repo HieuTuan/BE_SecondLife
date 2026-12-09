@@ -41,6 +41,7 @@ import com.secondlife.secondlife.repository.SystemWalletTransactionRepository;
 import com.secondlife.secondlife.service.SystemWalletService;
 import com.secondlife.secondlife.service.WalletService;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -53,6 +54,9 @@ import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
+import java.util.Locale;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
@@ -70,7 +74,11 @@ import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
+@Slf4j
 public class SystemWalletServiceImpl implements SystemWalletService {
+
+    private static final DateTimeFormatter SETTLE_CODE_DATE_FORMAT =
+            DateTimeFormatter.ofPattern("yyyyMMdd").withZone(ZoneOffset.UTC);
 
     private static final Set<String> SETTLEABLE_SHIPMENT_STATUSES = Set.of("DELIVERED", "COMPLETED");
     private static final Set<String> CANCELLED_SHIPMENT_STATUSES = Set.of("CANCELLED", "CANCELED", "FAILED", "REJECTED", "EXPIRED");
@@ -347,12 +355,26 @@ public class SystemWalletServiceImpl implements SystemWalletService {
     }
 
     @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void lockForCreditPurchase() {
+        lock();
+    }
+
+    @Override
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public SystemWalletResponse getWallet() {
         var wallet = wallets.findById(SystemWallet.MAIN)
                 .orElseThrow(() -> new ConflictException("System wallet is not initialized"));
-        return systemWalletMapper.toResponse(wallet, transactions.getInspectionHeldBalance(), transactions.getTotalHubPaid(),
-                transactions.getPackageRevenueBalance());
+        return systemWalletMapper.toResponse(
+                wallet,
+                transactions.getInspectionHeldBalance(),
+                transactions.getTotalHubPaid(),
+                transactions.getPackageRevenueBalance(),
+                transactions.getCreditPurchaseRevenueBalance(),
+                transactions.getOrderCommissionRevenueBalance(),
+                transactions.getInspectionRetainedRevenueBalance(),
+                transactions.getTotalUnfundedExpense()
+        );
     }
 
     @Override
@@ -438,10 +460,7 @@ public class SystemWalletServiceImpl implements SystemWalletService {
         if (request == null || request.shipmentIds() == null || request.shipmentIds().isEmpty()) {
             throw new BadRequestException("Danh sách vận đơn cần quyết toán không được để trống");
         }
-        String settlementReference = FinanceFormatUtils.trimToNull(request.settlementReference());
-        if (settlementReference == null) {
-            throw new BadRequestException("Mã chứng từ / hóa đơn thanh toán Lalamove không được để trống");
-        }
+        String requestedRef = FinanceFormatUtils.trimToNull(request.settlementReference());
         String note = FinanceFormatUtils.trimToNull(request.note());
 
         Set<UUID> uniqueIds = new LinkedHashSet<>(request.shipmentIds());
@@ -467,6 +486,9 @@ public class SystemWalletServiceImpl implements SystemWalletService {
 
         Map<UUID, List<LalamovePayment>> recordedPaymentsByShipment = loadRecordedPaymentsByShipment(uniqueIds, List.of());
         Map<OrderReference, BigDecimal> shippingPaid = loadShippingPayments(collectShipmentOrderIds(lockedShipments.values()));
+
+        String settlementReference = resolveEffectiveSettlementReference(
+                requestedRef, explicitPayment, request.shipmentIds(), recordedPaymentsByShipment);
 
         List<SystemWalletTransactionResponse> recordedEntries = new ArrayList<>(request.shipmentIds().size());
         for (UUID shipmentId : request.shipmentIds()) {
@@ -506,6 +528,84 @@ public class SystemWalletServiceImpl implements SystemWalletService {
                 wallet.getUpdatedAt(),
                 recordedEntries
         );
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.REQUIRED)
+    public void autoSettleLalamoveShipmentIfPossible(UUID shipmentId, UUID lalamovePaymentId, String paymentCode) {
+        if (shipmentId == null) {
+            return;
+        }
+        SystemWallet wallet = lock();
+        Shipment shipment = shipmentRepository.findByIdForUpdate(shipmentId).orElse(null);
+        if (shipment == null
+                || !"LALAMOVE".equalsIgnoreCase(shipment.getProvider())
+                || shipment.getCashPayerId() != null
+                || (shipment.getOrderId() == null && shipment.getInspectionOrderId() == null)) {
+            return;
+        }
+        String status = shipment.getStatus() == null ? "" : shipment.getStatus().trim().toUpperCase(Locale.ROOT);
+        if (!SETTLEABLE_SHIPMENT_STATUSES.contains(status)) {
+            return;
+        }
+        if (transactions.existsByShipmentIdAndType(shipmentId, SystemWalletTransactionType.LALAMOVE_SETTLEMENT)) {
+            return;
+        }
+        BigDecimal fee = effectiveLalamoveFee(shipment);
+        if (fee.signum() <= 0) {
+            return;
+        }
+        if (wallet.getShippingBalance().compareTo(fee) < 0) {
+            log.warn("Skip auto SystemWallet Lalamove settlement for shipment {}: shipping_balance ({}) < fee ({}). Kept in pending queue.",
+                    shipmentId, wallet.getShippingBalance(), fee);
+            return;
+        }
+
+        String effectiveRef = FinanceFormatUtils.trimToNull(paymentCode);
+        if (effectiveRef == null) {
+            effectiveRef = generateAutoSettlementCode();
+        }
+
+        SystemWalletTransaction tx = new SystemWalletTransaction();
+        tx.setOrderId(shipment.getOrderId());
+        tx.setInspectionOrderId(shipment.getInspectionOrderId());
+        tx.setShipmentId(shipment.getId());
+        tx.setLalamovePaymentId(lalamovePaymentId);
+        tx.setSettlementReference(effectiveRef);
+        tx.setSettlementNote("Tự động quyết toán cước Lalamove khi vận đơn hoàn tất");
+        tx.setSettledBy(null);
+        tx.setType(SystemWalletTransactionType.LALAMOVE_SETTLEMENT);
+        tx.setCarrierFee(fee);
+        tx.setUnfundedExpense(BigDecimal.ZERO);
+
+        recordAndReturn(wallet, tx, BigDecimal.ZERO, fee.negate(), BigDecimal.ZERO);
+        log.info("Auto-settled Lalamove shipment {} (-{} VND) from SystemWallet.shippingBalance with ref {}",
+                shipmentId, fee, effectiveRef);
+    }
+
+    private String resolveEffectiveSettlementReference(String requestedRef,
+                                                       LalamovePayment explicitPayment,
+                                                       List<UUID> shipmentIds,
+                                                       Map<UUID, List<LalamovePayment>> recordedPaymentsByShipment) {
+        if (requestedRef != null) {
+            return requestedRef;
+        }
+        if (explicitPayment != null && FinanceFormatUtils.trimToNull(explicitPayment.getPaymentCode()) != null) {
+            return explicitPayment.getPaymentCode();
+        }
+        if (shipmentIds.size() == 1) {
+            List<LalamovePayment> linked = recordedPaymentsByShipment.getOrDefault(shipmentIds.getFirst(), List.of());
+            if (!linked.isEmpty() && FinanceFormatUtils.trimToNull(linked.getFirst().getPaymentCode()) != null) {
+                return linked.getFirst().getPaymentCode();
+            }
+        }
+        return generateAutoSettlementCode();
+    }
+
+    private String generateAutoSettlementCode() {
+        String datePart = SETTLE_CODE_DATE_FORMAT.format(Instant.now());
+        String suffix = UUID.randomUUID().toString().replace("-", "").substring(0, 6).toUpperCase(Locale.ROOT);
+        return "LLM-SETTLE-" + datePart + "-" + suffix;
     }
 
     private LalamovePayment resolveActiveExplicitPayment(UUID lalamovePaymentId) {

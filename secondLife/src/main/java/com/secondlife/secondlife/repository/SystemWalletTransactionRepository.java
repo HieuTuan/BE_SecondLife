@@ -64,6 +64,30 @@ public interface SystemWalletTransactionRepository extends JpaRepository<SystemW
     BigDecimal getPackageRevenueBalance();
 
     @Query("""
+            SELECT COALESCE(SUM(t.revenueDelta), 0)
+            FROM SystemWalletTransaction t WHERE t.creditPurchaseId IS NOT NULL
+            """)
+    BigDecimal getCreditPurchaseRevenueBalance();
+
+    @Query("""
+            SELECT COALESCE(SUM(t.revenueDelta), 0)
+            FROM SystemWalletTransaction t WHERE t.type = com.secondlife.secondlife.enums.SystemWalletTransactionType.SETTLEMENT
+            """)
+    BigDecimal getOrderCommissionRevenueBalance();
+
+    @Query("""
+            SELECT COALESCE(SUM(t.revenueDelta), 0)
+            FROM SystemWalletTransaction t WHERE t.type = com.secondlife.secondlife.enums.SystemWalletTransactionType.INSPECTION_SETTLEMENT
+            """)
+    BigDecimal getInspectionRetainedRevenueBalance();
+
+    @Query("""
+            SELECT COALESCE(SUM(t.unfundedExpense), 0)
+            FROM SystemWalletTransaction t
+            """)
+    BigDecimal getTotalUnfundedExpense();
+
+    @Query("""
             SELECT COALESCE(SUM(t.heldDelta), 0)
             FROM SystemWalletTransaction t WHERE t.inspectionOrderId IS NOT NULL
             """)

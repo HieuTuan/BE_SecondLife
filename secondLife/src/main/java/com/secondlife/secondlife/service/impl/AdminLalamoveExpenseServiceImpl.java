@@ -31,6 +31,7 @@ import com.secondlife.secondlife.repository.ShipmentRepository;
 import com.secondlife.secondlife.repository.UserRepository;
 import com.secondlife.secondlife.service.AdminLalamoveExpenseService;
 import com.secondlife.secondlife.service.FundSourceService;
+import com.secondlife.secondlife.service.SystemWalletService;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -76,6 +77,7 @@ public class AdminLalamoveExpenseServiceImpl implements AdminLalamoveExpenseServ
     private final PlatformFundSourceAccountRepository accountRepository;
     private final UserRepository userRepository;
     private final FundSourceService fundSourceService;
+    private final SystemWalletService systemWalletService;
     private final LalamoveProperties lalamoveProperties;
     private final LalamoveExpenseMapper lalamoveExpenseMapper;
 
@@ -506,6 +508,12 @@ public class AdminLalamoveExpenseServiceImpl implements AdminLalamoveExpenseServ
         alloc.setNote("Phân bổ 1-1 tự động theo chuyến Lalamove Sandbox");
         alloc.setCreatedBy(null);
         allocationRepository.save(alloc);
+
+        systemWalletService.autoSettleLalamoveShipmentIfPossible(
+                shipment.getId(),
+                savedPayment.getId(),
+                savedPayment.getPaymentCode()
+        );
     }
 
     private PlatformFundSourceAccount resolveAutoPerTripSourceAccount() {

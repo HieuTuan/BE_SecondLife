@@ -44,6 +44,11 @@ public interface FundSourceTransactionRepository extends JpaRepository<FundSourc
 
     List<FundSourceTransaction> findByDepositRequestIdOrderByOccurredAtAsc(UUID depositRequestId);
 
+    List<FundSourceTransaction> findBySourceAccountIdIsNullAndDirectionAndTransactionTypeInAndTransactionStatusNot(
+            FundFlowDirection direction,
+            Collection<FundSourceTransactionType> transactionTypes,
+            FundTransactionStatus excludedStatus);
+
     boolean existsBySourceAccountIdAndExternalBankReferenceIgnoreCaseAndTransactionStatusNot(
             UUID sourceAccountId,
             String externalBankReference,
@@ -59,6 +64,10 @@ public interface FundSourceTransactionRepository extends JpaRepository<FundSourc
             SELECT COALESCE(SUM(t.amount), 0)
             FROM FundSourceTransaction t
             WHERE t.direction = :direction
+              AND t.transactionType NOT IN (
+                  com.secondlife.secondlife.enums.FundSourceTransactionType.PROFIT_SWEEP_IN,
+                  com.secondlife.secondlife.enums.FundSourceTransactionType.PROFIT_SWEEP_OUT
+              )
               AND t.transactionStatus <> :cancelled
               AND t.reconciliationStatus <> :reversed
               AND COALESCE(t.occurredAt, t.transferredAt, t.createdAt) >= :from

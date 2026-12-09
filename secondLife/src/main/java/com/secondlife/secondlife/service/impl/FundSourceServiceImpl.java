@@ -2,6 +2,7 @@ package com.secondlife.secondlife.service.impl;
 
 import com.secondlife.secondlife.common.FinanceFormatUtils;
 import com.secondlife.secondlife.dto.request.FundReconciliationUpdateRequest;
+import com.secondlife.secondlife.dto.request.FundSourceAssignAccountRequest;
 import com.secondlife.secondlife.dto.request.FundSourceStatusUpdateRequest;
 import com.secondlife.secondlife.dto.request.PlatformFundSourceAccountRequest;
 import com.secondlife.secondlife.dto.response.FinancialTraceEventResponse;
@@ -32,6 +33,7 @@ import com.secondlife.secondlife.enums.FinancialTraceLayer;
 import com.secondlife.secondlife.enums.FundFlowDirection;
 import com.secondlife.secondlife.enums.FundReconciliationStatus;
 import com.secondlife.secondlife.enums.FundSourceAccountStatus;
+import com.secondlife.secondlife.enums.FundSourceAccountType;
 import com.secondlife.secondlife.enums.FundSourcePurpose;
 import com.secondlife.secondlife.enums.FundSourceTransactionType;
 import com.secondlife.secondlife.enums.FundTransactionStatus;
@@ -65,6 +67,8 @@ import com.secondlife.secondlife.service.FundSourceService;
 import jakarta.persistence.criteria.Expression;
 import jakarta.persistence.criteria.Predicate;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -90,9 +94,11 @@ import java.util.UUID;
 
 @Service
 @RequiredArgsConstructor
+@Slf4j
 public class FundSourceServiceImpl implements FundSourceService {
 
     private static final BigDecimal ZERO = FinanceFormatUtils.ZERO;
+    private static final String DEFAULT_SEPAY_INTERNAL_CODE = "SL-SEPAY-MAIN";
     private static final Instant MAX_INSTANT = Instant.parse("9999-12-31T23:59:59Z");
     private static final DateTimeFormatter CODE_DATE_FORMAT =
             DateTimeFormatter.ofPattern("yyyyMMdd").withZone(ZoneOffset.UTC);
@@ -117,6 +123,15 @@ public class FundSourceServiceImpl implements FundSourceService {
     private final OrderSettlementRepository orderSettlementRepository;
     private final ReturnShippingFeeRepository returnShippingFeeRepository;
     private final FundSourceMapper fundSourceMapper;
+
+    @Value("${app.sepay.bank-name:}")
+    private String sepayBankName;
+
+    @Value("${app.sepay.bank-account-number:}")
+    private String sepayBankAccountNumber;
+
+    @Value("${app.sepay.bank-account-name:}")
+    private String sepayBankAccountName;
 
     @Override
     @Transactional(readOnly = true)
@@ -317,10 +332,14 @@ public class FundSourceServiceImpl implements FundSourceService {
     @Override
     @Transactional(readOnly = true)
     public List<StaffFundSourceOptionResponse> getActiveStaffWithdrawalSources() {
+        Map<UUID, AccountMetrics> metricsByAccount = loadAccountMetrics();
         return accountRepository
                 .findByStatusAndAllowStaffWithdrawalTrueOrderByInternalCodeAsc(FundSourceAccountStatus.ACTIVE)
                 .stream()
-                .map(fundSourceMapper::toStaffOptionResponse)
+                .map(account -> {
+                    AccountMetrics metrics = metricsByAccount.getOrDefault(account.getId(), AccountMetrics.EMPTY);
+                    return fundSourceMapper.toStaffOptionResponse(account, metrics.totalInflow(), metrics.totalOutflow());
+                })
                 .toList();
     }
 
@@ -465,6 +484,9 @@ public class FundSourceServiceImpl implements FundSourceService {
 
         Instant effectiveOccurredAt = occurredAt != null ? occurredAt : Instant.now();
         String normalizedAccount = FinanceFormatUtils.trimToNull(receivingAccountNumber);
+        if (normalizedAccount != null) {
+            ensureSePaySourceAccountIfAbsent(normalizedAccount);
+        }
         PlatformFundSourceAccount matchedAccount = normalizedAccount == null
                 ? null
                 : accountRepository.findFirstByAccountNumberAndStatusOrderByCreatedAtAsc(
@@ -983,6 +1005,232 @@ public class FundSourceServiceImpl implements FundSourceService {
         );
 
         return toDetailedTransactionResponse(saved);
+    }
+
+    @Override
+    @Transactional
+    public FundSourceTransactionResponse assignSourceAccountToTransaction(UUID id,
+                                                                          FundSourceAssignAccountRequest request,
+                                                                          UUID adminId) {
+        FundSourceTransaction tx = transactionRepository.findByIdForUpdate(id)
+                .orElseThrow(() -> new NotFoundException("Không tìm thấy giao dịch dòng tiền với mã: " + id));
+
+        if (tx.getTransactionStatus() == FundTransactionStatus.CANCELLED) {
+            throw new BadRequestException("Không thể gán tài khoản nguồn cho giao dịch đã hủy");
+        }
+        if (tx.getSourceAccountId() != null) {
+            throw new ConflictException("Giao dịch này đã được gắn tài khoản nguồn (" + tx.getSourceAccountCodeSnapshot() + ")");
+        }
+
+        String reason = FinanceFormatUtils.trimToNull(request.reason());
+        if (reason == null || reason.length() < 3) {
+            throw new BadRequestException("Vui lòng nhập lý do gán tài khoản nguồn (tối thiểu 3 ký tự)");
+        }
+
+        PlatformFundSourceAccount sourceAccount = accountRepository.findById(request.sourceAccountId())
+                .orElseThrow(() -> new NotFoundException("Không tìm thấy tài khoản nguồn với mã: " + request.sourceAccountId()));
+
+        if (tx.getDirection() == FundFlowDirection.OUTFLOW
+                && sourceAccount.getPurpose() == FundSourcePurpose.INFLOW_ONLY) {
+            throw new BadRequestException("Tài khoản nguồn chỉ dùng để nhận tiền, không thể gán cho giao dịch tiền ra");
+        }
+        if (tx.getDirection() == FundFlowDirection.INFLOW
+                && sourceAccount.getPurpose() == FundSourcePurpose.OUTFLOW_ONLY) {
+            throw new BadRequestException("Tài khoản nguồn chỉ dùng để chi trả, không thể gán cho giao dịch tiền vào");
+        }
+
+        String updatedBankRef = FinanceFormatUtils.trimToNull(request.externalBankReference());
+        String effectiveBankRef = updatedBankRef != null ? updatedBankRef : FinanceFormatUtils.trimToNull(tx.getExternalBankReference());
+        if (effectiveBankRef != null && transactionRepository
+                .existsBySourceAccountIdAndExternalBankReferenceIgnoreCaseAndTransactionStatusNotAndIdNot(
+                        sourceAccount.getId(), effectiveBankRef, FundTransactionStatus.CANCELLED, tx.getId())) {
+            throw new ConflictException("Mã tham chiếu giao dịch ngân hàng đã tồn tại trên tài khoản nguồn này");
+        }
+
+        FundReconciliationStatus oldStatus = tx.getReconciliationStatus();
+        tx.setSourceAccountId(sourceAccount.getId());
+        tx.setSourceAccountCodeSnapshot(sourceAccount.getInternalCode());
+        tx.setSourceBankNameSnapshot(sourceAccount.getBankName());
+        tx.setSourceAccountNumberMasked(FinanceFormatUtils.maskAccountNumber(sourceAccount.getAccountNumber()));
+        tx.setSourceAccountHolderSnapshot(sourceAccount.getAccountHolderName());
+        if (updatedBankRef != null) {
+            tx.setExternalBankReference(updatedBankRef);
+        }
+        if (oldStatus == FundReconciliationStatus.NOT_RECORDED) {
+            tx.setReconciliationStatus(FundReconciliationStatus.PENDING_RECONCILIATION);
+        }
+
+        FundSourceTransaction saved = transactionRepository.save(tx);
+
+        if (saved.getWithdrawalId() != null) {
+            walletWithdrawalRepository.findById(saved.getWithdrawalId()).ifPresent(withdrawal -> {
+                withdrawal.setSourceAccountId(sourceAccount.getId());
+                if (updatedBankRef != null && FinanceFormatUtils.trimToNull(withdrawal.getBankTransactionRef()) == null) {
+                    withdrawal.setBankTransactionRef(updatedBankRef);
+                }
+                walletWithdrawalRepository.save(withdrawal);
+            });
+        }
+
+        String historyReason = "Gán tài khoản nguồn " + sourceAccount.getInternalCode() + ": " + reason;
+        saveTransactionHistory(
+                saved.getId(),
+                oldStatus,
+                saved.getReconciliationStatus(),
+                "SOURCE_ACCOUNT_ASSIGNED",
+                historyReason,
+                adminId,
+                "ADMIN"
+        );
+
+        return toDetailedTransactionResponse(saved);
+    }
+
+    @Override
+    @Transactional
+    public void ensureDefaultSePaySourceAccountAndBackfill() {
+        String configuredAccountNumber = FinanceFormatUtils.trimToNull(sepayBankAccountNumber);
+        if (configuredAccountNumber == null) {
+            return;
+        }
+        PlatformFundSourceAccount sepayAccount = ensureSePaySourceAccountIfAbsent(configuredAccountNumber);
+        if (sepayAccount == null || sepayAccount.getStatus() != FundSourceAccountStatus.ACTIVE) {
+            return;
+        }
+        backfillUnmatchedSePayInflows(sepayAccount);
+    }
+
+    private PlatformFundSourceAccount ensureSePaySourceAccountIfAbsent(String candidateAccountNumber) {
+        String configuredAccountNumber = FinanceFormatUtils.trimToNull(sepayBankAccountNumber);
+        String targetAccountNumber = FinanceFormatUtils.trimToNull(candidateAccountNumber);
+        if (configuredAccountNumber == null || targetAccountNumber == null) {
+            return null;
+        }
+        if (!configuredAccountNumber.equalsIgnoreCase(targetAccountNumber)) {
+            return null;
+        }
+
+        // Respect existing admin-managed record (even if INACTIVE or allowStaffWithdrawal=false)
+        var existing = accountRepository.findFirstByAccountNumberOrderByCreatedAtAsc(configuredAccountNumber);
+        if (existing.isPresent()) {
+            return existing.get();
+        }
+
+        String rawBankName = FinanceFormatUtils.trimToNull(sepayBankName);
+        String bankCode = normalizeCode(rawBankName != null ? rawBankName : "SEPAY");
+        String displayBankName = resolveSePayBankDisplayName(rawBankName);
+        String holderName = FinanceFormatUtils.trimToNull(sepayBankAccountName);
+        String normalizedHolder = holderName != null ? holderName.toUpperCase(Locale.ROOT) : "SECONDLIFE SEPAY";
+
+        String internalCode = resolveAvailableInternalCode(DEFAULT_SEPAY_INTERNAL_CODE);
+
+        PlatformFundSourceAccount account = new PlatformFundSourceAccount();
+        account.setInternalCode(internalCode);
+        account.setBankCode(bankCode);
+        account.setBankName(displayBankName);
+        account.setAccountHolderName(normalizedHolder);
+        account.setAccountNumber(configuredAccountNumber);
+        account.setAccountType(FundSourceAccountType.PAYOUT);
+        account.setPurpose(FundSourcePurpose.BOTH);
+        account.setAllowStaffWithdrawal(true);
+        account.setStatus(FundSourceAccountStatus.ACTIVE);
+        account.setNote("Tài khoản ngân hàng SePay mặc định tự động khởi tạo từ cấu hình hệ thống (nhận tiền nạp/đơn hàng và chi trả rút tiền thủ công).");
+
+        PlatformFundSourceAccount saved = accountRepository.save(account);
+        String summary = String.format(
+                "Hệ thống tự động khởi tạo tài khoản nguồn SePay %s (%s - %s), mục đích=BOTH, cho phép Staff rút tiền=true",
+                saved.getInternalCode(),
+                saved.getBankCode(),
+                FinanceFormatUtils.maskAccountNumber(saved.getAccountNumber())
+        );
+        saveAccountAudit(saved.getId(), "CREATE", null, saved.getStatus(), summary,
+                "Tự động khởi tạo từ cấu hình SePay (.env)", null);
+        log.info("Auto-initialized default SePay fund source account {} ({})",
+                saved.getInternalCode(), FinanceFormatUtils.maskAccountNumber(saved.getAccountNumber()));
+        return saved;
+    }
+
+    private void backfillUnmatchedSePayInflows(PlatformFundSourceAccount sepayAccount) {
+        List<FundSourceTransaction> unmatched = transactionRepository
+                .findBySourceAccountIdIsNullAndDirectionAndTransactionTypeInAndTransactionStatusNot(
+                        FundFlowDirection.INFLOW,
+                        List.of(FundSourceTransactionType.USER_DEPOSIT, FundSourceTransactionType.ORDER_BANK_PAYMENT),
+                        FundTransactionStatus.CANCELLED
+                );
+        if (unmatched.isEmpty()) {
+            return;
+        }
+        String expectedMasked = FinanceFormatUtils.maskAccountNumber(sepayAccount.getAccountNumber());
+        int updatedCount = 0;
+        for (FundSourceTransaction tx : unmatched) {
+            if (tx.getSepayTransactionId() == null) {
+                continue;
+            }
+            String txMasked = FinanceFormatUtils.trimToNull(tx.getSourceAccountNumberMasked());
+            if (txMasked != null && expectedMasked != null && !txMasked.equals(expectedMasked)) {
+                continue;
+            }
+            String ref = FinanceFormatUtils.trimToNull(tx.getExternalBankReference());
+            if (ref != null && transactionRepository
+                    .existsBySourceAccountIdAndExternalBankReferenceIgnoreCaseAndTransactionStatusNotAndIdNot(
+                            sepayAccount.getId(), ref, FundTransactionStatus.CANCELLED, tx.getId())) {
+                continue;
+            }
+            FundReconciliationStatus oldStatus = tx.getReconciliationStatus();
+            tx.setSourceAccountId(sepayAccount.getId());
+            tx.setSourceAccountCodeSnapshot(sepayAccount.getInternalCode());
+            tx.setSourceBankNameSnapshot(sepayAccount.getBankName());
+            tx.setSourceAccountNumberMasked(expectedMasked);
+            tx.setSourceAccountHolderSnapshot(sepayAccount.getAccountHolderName());
+            if (oldStatus == FundReconciliationStatus.NOT_RECORDED) {
+                tx.setReconciliationStatus(FundReconciliationStatus.PENDING_RECONCILIATION);
+            }
+            transactionRepository.save(tx);
+            saveTransactionHistory(
+                    tx.getId(),
+                    oldStatus,
+                    tx.getReconciliationStatus(),
+                    "BACKFILLED_SEPAY_SOURCE",
+                    "Tự động liên kết giao dịch SePay cũ về tài khoản nguồn mặc định " + sepayAccount.getInternalCode(),
+                    null,
+                    "SYSTEM"
+            );
+            updatedCount++;
+        }
+        if (updatedCount > 0) {
+            log.info("Backfilled {} historical SePay inflow transaction(s) to default fund source {}",
+                    updatedCount, sepayAccount.getInternalCode());
+        }
+    }
+
+    private String resolveAvailableInternalCode(String baseCode) {
+        if (!accountRepository.existsByInternalCodeIgnoreCase(baseCode)) {
+            return baseCode;
+        }
+        for (int i = 2; i <= 50; i++) {
+            String candidate = baseCode + "-" + i;
+            if (!accountRepository.existsByInternalCodeIgnoreCase(candidate)) {
+                return candidate;
+            }
+        }
+        return baseCode + "-" + UUID.randomUUID().toString().substring(0, 6).toUpperCase(Locale.ROOT);
+    }
+
+    private String resolveSePayBankDisplayName(String rawBankName) {
+        if (rawBankName == null) {
+            return "Ngân hàng SePay";
+        }
+        return switch (rawBankName.trim().toUpperCase(Locale.ROOT)) {
+            case "MB", "MBBANK" -> "MB Bank";
+            case "VCB", "VIETCOMBANK" -> "Vietcombank";
+            case "TCB", "TECHCOMBANK" -> "Techcombank";
+            case "ACB" -> "ACB";
+            case "BIDV" -> "BIDV";
+            case "VTB", "VIETINBANK" -> "VietinBank";
+            case "VPB", "VPBANK" -> "VPBank";
+            case "TPB", "TPBANK" -> "TPBank";
+            default -> rawBankName.trim();
+        };
     }
 
     @Override

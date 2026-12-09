@@ -11,6 +11,7 @@ import com.secondlife.secondlife.entity.Post;
 import com.secondlife.secondlife.entity.User;
 import com.secondlife.secondlife.enums.CreditType;
 import com.secondlife.secondlife.exception.AiProviderException;
+import com.secondlife.secondlife.exception.BadRequestException;
 import com.secondlife.secondlife.integration.ai.AiChatGateway;
 import com.secondlife.secondlife.integration.ai.ListingPhotoContentReview;
 import com.secondlife.secondlife.mapper.PostMapper;
@@ -42,6 +43,7 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -195,5 +197,40 @@ class PostInitTemplateAndCreditTest {
         assertTrue(refundKey.getValue().startsWith(consumeKey.getValue()));
         assertTrue(refundKey.getValue().endsWith(":REFUND"));
         verify(postRepository).deleteById(draftPostId);
+    }
+
+    @Test
+    void initPostPersistsOptionalShippingDimensionsWhenProvided() {
+        MockMultipartFile img = new MockMultipartFile(
+                "images", "tv.jpg", "image/jpeg", new byte[]{1, 2, 3, 4}
+        );
+        PostInitRequest req = new PostInitRequest(
+                categoryId, itemId, "Samsung", "Q60B", List.of(img), "manual",
+                4500, 120, 70, 15
+        );
+
+        PostInitResponse resp = postService.initPost(userId, req);
+
+        assertEquals(draftPostId, resp.postId());
+        ArgumentCaptor<Post> savedPost = ArgumentCaptor.forClass(Post.class);
+        verify(postRepository, times(2)).save(savedPost.capture());
+        Post persisted = savedPost.getAllValues().getFirst();
+        assertEquals(4500, persisted.getShippingWeight());
+        assertEquals(120, persisted.getShippingLength());
+        assertEquals(70, persisted.getShippingWidth());
+        assertEquals(15, persisted.getShippingHeight());
+    }
+
+    @Test
+    void initPostRejectsShippingLengthSmallerThanShippingWidth() {
+        MockMultipartFile img = new MockMultipartFile(
+                "images", "tv.jpg", "image/jpeg", new byte[]{1, 2, 3, 4}
+        );
+        PostInitRequest req = new PostInitRequest(
+                categoryId, itemId, "Samsung", "Q60B", List.of(img), "manual",
+                4500, 40, 70, 15
+        );
+
+        assertThrows(BadRequestException.class, () -> postService.initPost(userId, req));
     }
 }

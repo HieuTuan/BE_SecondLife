@@ -49,8 +49,23 @@ public class SystemWalletMapper {
     }
 
     public SystemWalletResponse toResponse(SystemWallet wallet, BigDecimal inspectionHeldBalance, BigDecimal totalHubPaid,
-                                           BigDecimal packageRevenueBalance) {
-        return delegate.toResponse(wallet, inspectionHeldBalance, totalHubPaid, packageRevenueBalance);
+                                           BigDecimal packageRevenueBalance, BigDecimal creditPurchaseRevenueBalance,
+                                           BigDecimal orderCommissionRevenueBalance, BigDecimal inspectionRetainedRevenueBalance,
+                                           BigDecimal totalUnfundedExpense) {
+        BigDecimal safeUnfunded = totalUnfundedExpense != null ? totalUnfundedExpense : BigDecimal.ZERO;
+        BigDecimal safeRevenue = wallet.getRevenueBalance() != null ? wallet.getRevenueBalance() : BigDecimal.ZERO;
+        BigDecimal estimatedNetProfit = safeRevenue.subtract(safeUnfunded);
+        return delegate.toResponse(
+                wallet,
+                inspectionHeldBalance != null ? inspectionHeldBalance : BigDecimal.ZERO,
+                totalHubPaid != null ? totalHubPaid : BigDecimal.ZERO,
+                packageRevenueBalance != null ? packageRevenueBalance : BigDecimal.ZERO,
+                creditPurchaseRevenueBalance != null ? creditPurchaseRevenueBalance : BigDecimal.ZERO,
+                orderCommissionRevenueBalance != null ? orderCommissionRevenueBalance : BigDecimal.ZERO,
+                inspectionRetainedRevenueBalance != null ? inspectionRetainedRevenueBalance : BigDecimal.ZERO,
+                safeUnfunded,
+                estimatedNetProfit
+        );
     }
 
     @Mapper(config = MapStructConfiguration.class)
@@ -75,7 +90,14 @@ public class SystemWalletMapper {
         @Mapping(target = "totalHubPaid", source = "totalHubPaid")
         @Mapping(target = "inspectionHeldBalance", source = "inspectionHeldBalance")
         @Mapping(target = "packageRevenueBalance", source = "packageRevenueBalance")
+        @Mapping(target = "creditPurchaseRevenueBalance", source = "creditPurchaseRevenueBalance")
+        @Mapping(target = "orderCommissionRevenueBalance", source = "orderCommissionRevenueBalance")
+        @Mapping(target = "inspectionRetainedRevenueBalance", source = "inspectionRetainedRevenueBalance")
+        @Mapping(target = "totalUnfundedExpense", source = "totalUnfundedExpense")
+        @Mapping(target = "estimatedNetProfit", source = "estimatedNetProfit")
         SystemWalletResponse toResponse(SystemWallet wallet, BigDecimal inspectionHeldBalance, BigDecimal totalHubPaid,
-                                        BigDecimal packageRevenueBalance);
+                                        BigDecimal packageRevenueBalance, BigDecimal creditPurchaseRevenueBalance,
+                                        BigDecimal orderCommissionRevenueBalance, BigDecimal inspectionRetainedRevenueBalance,
+                                        BigDecimal totalUnfundedExpense, BigDecimal estimatedNetProfit);
     }
 }

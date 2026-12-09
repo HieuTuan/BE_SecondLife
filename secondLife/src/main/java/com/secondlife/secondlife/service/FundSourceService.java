@@ -1,6 +1,7 @@
 package com.secondlife.secondlife.service;
 
 import com.secondlife.secondlife.dto.request.FundReconciliationUpdateRequest;
+import com.secondlife.secondlife.dto.request.FundSourceAssignAccountRequest;
 import com.secondlife.secondlife.dto.request.FundSourceStatusUpdateRequest;
 import com.secondlife.secondlife.dto.request.PlatformFundSourceAccountRequest;
 import com.secondlife.secondlife.dto.response.FundFlowSummaryResponse;
@@ -113,6 +114,10 @@ public interface FundSourceService {
     FundSourceTransactionResponse getFundFlowTransactionByWithdrawalId(UUID withdrawalId);
 
     FundSourceTransactionResponse updateReconciliationStatus(UUID id, FundReconciliationUpdateRequest request, UUID adminId);
+
+    FundSourceTransactionResponse assignSourceAccountToTransaction(UUID id, FundSourceAssignAccountRequest request, UUID adminId);
+
+    void ensureDefaultSePaySourceAccountAndBackfill();
 
     TransactionFlowTraceResponse getTransactionTrace(UUID transactionId);
 

@@ -578,11 +578,13 @@ public class CategoryTemplateServiceImpl implements CategoryTemplateService {
                 Hãy thiết kế bộ câu hỏi khảo sát chuyên sâu gồm ĐÚNG 5 ĐẾN 6 CÂU HỎI bằng tiếng Việt dành riêng cho %s.
                 Bộ câu hỏi này giúp người bán trả lời nhanh bằng gợi ý chọn sẵn để AI ĐỊNH GIÁ KHẤU HAO CHÍNH XÁC và TẠO MÔ TẢ ĐĂNG BÁN CHI TIẾT.
 
-                QUY TẮC CẤM TUYỆT ĐỐI (Người bán ĐÃ nhập ở Bước 1):
+                QUY TẮC CẤM TUYỆT ĐỐI (Người bán ĐÃ nhập ở Bước 1 hoặc sẽ nhập ở Bước 4 — hỏi lại sẽ gây mâu thuẫn dữ liệu):
                 - KHÔNG hỏi tên danh mục hay tên loại sản phẩm.
                 - KHÔNG hỏi thương hiệu / hãng sản xuất.
-                - KHÔNG hỏi năm mua, thời gian mua, mua từ bao giờ hay đã dùng bao lâu.
-                - KHÔNG hỏi giá mua mới / giá gốc lúc mua.
+                - KHÔNG hỏi năm mua, ngày mua, thời gian mua, mua từ bao giờ hay đã dùng bao lâu.
+                - KHÔNG hỏi giá mua mới / giá gốc lúc mua hoặc giá bán mong muốn.
+                - KHÔNG hỏi kích thước vật lý / đóng gói (Dài x Rộng x Cao, cm/m, độ dày, khổ nệm/giường/sofa), trọng lượng / cân nặng sản phẩm (kg/gram), hay khả năng tháo rời (người bán ĐÃ nhập ở Bước 1 để tính vận chuyển). Lưu ý: vẫn được hỏi kích thước màn hình Tivi theo inch, dung tích (lít), công suất (W/HP/BTU) hoặc khối lượng giặt tối đa (kg) của máy giặt.
+                - KHÔNG hỏi hay yêu cầu tải thêm hình ảnh (người bán ĐÃ tải ảnh ở Bước 1).
                 %s
                 CẤU TRÚC BẮT BUỘC GỒM 2 PHẦN (TỔNG CỘNG 5 - 6 CÂU HỎI):
 
@@ -610,7 +612,7 @@ public class CategoryTemplateServiceImpl implements CategoryTemplateService {
                   + Hỏi dung tích (lít), công suất (W), số vùng nấu hoặc số bộ bát đĩa/lõi lọc tương ứng với "%s"?
                   + Hỏi công nghệ gia nhiệt/lọc và bảng điều khiển (Cao tần IH, cảm ứng LED, núm vặn cơ, đối lưu, RO nóng lạnh...)?
                 - Nếu là Nội thất / Bàn ghế / Giường / Tủ quần áo / Sofa / Nệm:
-                  + Hỏi kích thước thực tế (Dài x Rộng x Cao hoặc khổ giường/nệm 1m6x2m, 1m8x2m...)?
+                  + Hỏi kiểu dáng, số chỗ/công năng thiết kế (VD: Sofa băng 3 chỗ, Sofa góc chữ L, Tủ 2-3 cánh, Giường có hộc kéo, Nệm gấp 3 hay nguyên tấm)? (TUYỆT ĐỐI KHÔNG hỏi kích thước Dài x Rộng x Cao, độ dày hay cân nặng).
                   + Hỏi chất liệu chính và kết cấu khung/bề mặt (Gỗ tự nhiên, MDF chống ẩm, Da/Nỉ, Cao su thiên nhiên/Lò xo túi...)?
                 - Với bất kỳ mặt hàng "%s" nào khác: Hãy suy luận chính xác 2 - 3 thông số kỹ thuật quan trọng nhất mà người mua đồ cũ tại Việt Nam luôn hỏi đầu tiên.
 
@@ -755,20 +757,20 @@ public class CategoryTemplateServiceImpl implements CategoryTemplateService {
         }
         if (lower.contains("nệm") || lower.contains("đệm")) {
             return List.of(
-                    "**Kích thước khổ nệm (Rộng x Dài) và độ dày bao nhiêu cm?** (Ví dụ: 1m6 x 2m dày 10cm, 1m8 x 2m dày 15cm, 1m2 x 2m dày 9cm, 2m x 2m2 dày 20cm)",
-                    "**Chất liệu ruột nệm và thiết kế gấp hay nguyên tấm?** (Ví dụ: Cao su thiên nhiên nguyên tấm, Lò xo túi độc lập êm ái, Bông ép gấp 3 gọn nhẹ, Foam hoạt tính thoáng khí)"
+                    "**Kiểu thiết kế và độ đàn hồi của nệm?** (Ví dụ: Nệm nguyên tấm đàn hồi êm ái, Nệm gấp 3 gọn nhẹ, Nệm lò xo túi độc lập, Nệm cứng vừa nâng đỡ cột sống)",
+                    "**Chất liệu ruột nệm và lớp áo bọc hiện tại?** (Ví dụ: Cao su thiên nhiên 100%, Lò xo túi bọc vải gấm, Bông ép kháng khuẩn, Foam hoạt tính thoáng khí)"
             );
         }
         if (lower.contains("sofa") || lower.contains("bàn") || lower.contains("ghế")
                 || lower.contains("giường") || lower.contains("tủ quần áo") || lower.contains("kệ")
                 || lower.contains("nội thất")) {
             return List.of(
-                    String.format("**Kích thước thực tế (Dài x Rộng x Cao) của %s là bao nhiêu?** (Ví dụ: 1m6 x 2m, 1m8 x 2m, Dài 1m2 x Rộng 60cm, Sofa văng 2m / góc chữ L 2m4)", target),
+                    String.format("**Kiểu dáng và công năng thiết kế của %s?** (Ví dụ: Thiết kế tối giản hiện đại, Có ngăn kéo/hộc chứa đồ tiện lợi, Sofa băng / góc chữ L, Kiểu truyền thống chắc chắn)", target),
                     String.format("**Chất liệu chính và kết cấu khung của %s?** (Ví dụ: Gỗ tự nhiên sồi/xoan đào, Gỗ công nghiệp MDF lõi xanh chống ẩm, Bọc da công nghiệp / vải nỉ cao cấp, Khung sắt sơn tĩnh điện)", target)
             );
         }
         return List.of(
-                String.format("**Thông số kích thước, dung tích hoặc công suất chính của %s?** (Ví dụ: Cỡ nhỏ mini tiết kiệm diện tích, Cỡ vừa tiêu chuẩn gia đình, Dung tích/công suất lớn, Phiên bản cao cấp)", target),
+                String.format("**Thông số dung tích, công suất hoặc công năng chính của %s?** (Ví dụ: Công suất tiêu chuẩn gia đình, Dung tích/công suất lớn, Phiên bản tiết kiệm điện, Thiết kế đa năng)", target),
                 String.format("**Phiên bản công nghệ hoặc tính năng nổi bật của %s?** (Ví dụ: Có Inverter tiết kiệm điện, Điều khiển điện tử thông minh, Cơ bản dễ sử dụng bền bỉ, Đầy đủ chế độ an toàn)", target)
         );
     }
