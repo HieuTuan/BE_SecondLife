@@ -6,5 +6,6 @@ public enum SystemWalletFundCategory {
     CARRIER_PAYOUT,
     HUB_PAYOUT,
     COMMISSION,
-    PACKAGE_REVENUE
+    PACKAGE_REVENUE,
+    CREDIT_PURCHASE_REVENUE
 }

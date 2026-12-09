@@ -31,6 +31,7 @@ public class SystemWalletStatementEntry {
     private UUID orderId;
     private UUID inspectionOrderId;
     private UUID topupPackagePurchaseId;
+    private UUID creditPurchaseId;
 
     @Enumerated(EnumType.STRING)
     private SystemWalletTransactionType type;

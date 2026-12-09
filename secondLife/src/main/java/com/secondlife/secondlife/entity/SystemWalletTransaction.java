@@ -34,6 +34,7 @@ public class SystemWalletTransaction {
     private UUID orderId;
     private UUID inspectionOrderId;
     private UUID topupPackagePurchaseId;
+    private UUID creditPurchaseId;
     private UUID shipmentId;
     private UUID lalamovePaymentId;
     @Column(length = 120)

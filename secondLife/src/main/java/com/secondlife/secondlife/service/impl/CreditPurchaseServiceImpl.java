@@ -17,6 +17,7 @@ import com.secondlife.secondlife.repository.CreditLedgerRepository;
 import com.secondlife.secondlife.repository.CreditPurchaseRepository;
 import com.secondlife.secondlife.service.CreditPricingService;
 import com.secondlife.secondlife.service.CreditPurchaseService;
+import com.secondlife.secondlife.service.SystemWalletService;
 import com.secondlife.secondlife.service.WalletService;
 
 import lombok.RequiredArgsConstructor;
@@ -37,6 +38,7 @@ public class CreditPurchaseServiceImpl implements CreditPurchaseService {
     private final CreditPurchaseRepository purchaseRepository;
     private final CreditLedgerRepository ledgerRepository;
     private final WalletService walletService;
+    private final SystemWalletService systemWalletService;
     private final CreditBalanceRepository balanceRepository;
     private final CreditMapper creditMapper;
 
@@ -53,6 +55,9 @@ public class CreditPurchaseServiceImpl implements CreditPurchaseService {
                 || !fitsMoneyColumn(quote.finalFee())) {
             throw new BadRequestException("Credit purchase amount is invalid");
         }
+
+        // Follow the system wallet lock order used by order, inspection, and package purchases.
+        systemWalletService.lockForPackagePurchase();
 
         CreditPurchase purchase = new CreditPurchase();
         purchase.setUserId(sellerId);
@@ -82,6 +87,8 @@ public class CreditPurchaseServiceImpl implements CreditPurchaseService {
         grant(purchase, CreditType.VALUATION, purchase.getValuationQuantity());
         grant(purchase, CreditType.AI_CHAT, purchase.getAiChatQuantity());
 
+        systemWalletService.recordCreditPurchaseRevenue(purchase);
+
         return creditMapper.toPurchaseResponse(purchase);
     }
 
@@ -93,7 +100,7 @@ public class CreditPurchaseServiceImpl implements CreditPurchaseService {
         entry.setUserId(purchase.getUserId());
         entry.setCreditType(type);
         entry.setPurchaseId(purchase.getId());
-        entry.setEntryType("PURCHASE");
+        entry.setEntryType("GRANT");
         entry.setQuantityDelta(quantity);
         entry.setBalanceAfter(balanceAfter);
         entry.setIdempotencyKey("PURCHASE:" + purchase.getId() + ":" + type.name());

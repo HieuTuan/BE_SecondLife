@@ -6,6 +6,7 @@ import com.secondlife.secondlife.dto.response.SystemWalletLalamoveSettlementResu
 import com.secondlife.secondlife.dto.response.SystemWalletPendingLalamoveShipmentResponse;
 import com.secondlife.secondlife.dto.response.SystemWalletResponse;
 import com.secondlife.secondlife.dto.response.SystemWalletTransactionResponse;
+import com.secondlife.secondlife.entity.CreditPurchase;
 import com.secondlife.secondlife.entity.InspectionFeeSettlement;
 import com.secondlife.secondlife.entity.InspectionOrder;
 import com.secondlife.secondlife.entity.Order;
@@ -31,6 +32,7 @@ public interface SystemWalletService {
                                 BigDecimal reserveRefund);
     void lockForPackagePurchase();
     void recordPackageRevenue(TopupPackagePurchase purchase);
+    void recordCreditPurchaseRevenue(CreditPurchase purchase);
     SystemWalletResponse getWallet();
     SystemWalletBalanceDetails getBalanceDetails(SystemWalletBalanceDetails.Fund fund, Pageable pageable);
     Page<SystemWalletTransactionResponse> getTransactions(

@@ -58,7 +58,8 @@ public interface SystemWalletTransactionRepository extends JpaRepository<SystemW
 
     @Query("""
             SELECT COALESCE(SUM(t.revenueDelta), 0)
-            FROM SystemWalletTransaction t WHERE t.topupPackagePurchaseId IS NOT NULL
+            FROM SystemWalletTransaction t
+            WHERE t.topupPackagePurchaseId IS NOT NULL OR t.creditPurchaseId IS NOT NULL
             """)
     BigDecimal getPackageRevenueBalance();
 

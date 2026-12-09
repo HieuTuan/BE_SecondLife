@@ -10,6 +10,7 @@ import com.secondlife.secondlife.dto.response.SystemWalletLalamoveSettlementResu
 import com.secondlife.secondlife.dto.response.SystemWalletPendingLalamoveShipmentResponse;
 import com.secondlife.secondlife.dto.response.SystemWalletResponse;
 import com.secondlife.secondlife.dto.response.SystemWalletTransactionResponse;
+import com.secondlife.secondlife.entity.CreditPurchase;
 import com.secondlife.secondlife.entity.InspectionFeeSettlement;
 import com.secondlife.secondlife.entity.InspectionOrder;
 import com.secondlife.secondlife.entity.LalamovePayment;
@@ -64,6 +65,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 @Service
@@ -308,14 +310,39 @@ public class SystemWalletServiceImpl implements SystemWalletService {
     @Override
     @Transactional(propagation = Propagation.MANDATORY)
     public void recordPackageRevenue(TopupPackagePurchase purchase) {
-        BigDecimal amount = money(purchase.getPrice());
-        if (purchase.getId() == null || amount.signum() == 0) {
-            throw new ConflictException("Package revenue requires a paid purchase receipt");
+        recordRevenueReceipt(
+                purchase.getId(),
+                purchase.getPrice(),
+                SystemWalletTransactionType.PACKAGE_REVENUE,
+                event -> event.setTopupPackagePurchaseId(purchase.getId()),
+                "Package revenue requires a paid purchase receipt"
+        );
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void recordCreditPurchaseRevenue(CreditPurchase purchase) {
+        recordRevenueReceipt(
+                purchase.getId(),
+                purchase.getFinalFee(),
+                SystemWalletTransactionType.CREDIT_PURCHASE_REVENUE,
+                event -> event.setCreditPurchaseId(purchase.getId()),
+                "Credit purchase revenue requires a paid purchase receipt"
+        );
+    }
+
+    private void recordRevenueReceipt(UUID receiptId, BigDecimal price,
+                                      SystemWalletTransactionType type,
+                                      Consumer<SystemWalletTransaction> attachReference,
+                                      String errorMessage) {
+        BigDecimal amount = money(price);
+        if (receiptId == null || amount.signum() == 0) {
+            throw new ConflictException(errorMessage);
         }
 
         var event = new SystemWalletTransaction();
-        event.setTopupPackagePurchaseId(purchase.getId());
-        event.setType(SystemWalletTransactionType.PACKAGE_REVENUE);
+        attachReference.accept(event);
+        event.setType(type);
         record(lock(), event, BigDecimal.ZERO, BigDecimal.ZERO, amount);
     }
 
@@ -891,7 +918,8 @@ public class SystemWalletServiceImpl implements SystemWalletService {
                 trace.lalamoveActualFee(),
                 tx.getSettlementReference(),
                 tx.getSettlementNote(),
-                tx.getSettledBy()
+                tx.getSettledBy(),
+                tx.getCreditPurchaseId()
         );
     }
 

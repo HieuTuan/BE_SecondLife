@@ -16,6 +16,7 @@ public record SystemWalletTransactionResponse(Long id, UUID orderId, SystemWalle
         BigDecimal userShippingFee, String userShippingNote, String breakdownDescription, UUID topupPackagePurchaseId,
         UUID shipmentId, UUID lalamovePaymentId, String lalamovePaymentCode,
         String lalamoveOrderCode, String lalamoveProviderStatus, String lalamoveShareLink, String lalamovePodUrl,
-        BigDecimal lalamoveActualFee, String settlementReference, String settlementNote, UUID settledBy) {
+        BigDecimal lalamoveActualFee, String settlementReference, String settlementNote, UUID settledBy,
+        UUID creditPurchaseId) {
 
 }
