@@ -190,14 +190,15 @@ public class ChatServiceImpl implements ChatService {
         User sender = userRepository.findById(senderId)
                 .orElseThrow(() -> new NotFoundException("Sender not found"));
 
+        Instant sentAt = nextMonotonicSentAt(room.getId());
         ChatMessage message = new ChatMessage();
         message.setChatRoom(room);
         message.setSender(sender);
         message.setMessageContent(request.messageContent());
-        message.setSentAt(Instant.now());
+        message.setSentAt(sentAt);
         message = chatMessageRepository.save(message);
 
-        room.setUpdatedAt(Instant.now());
+        room.setUpdatedAt(sentAt);
         chatRoomRepository.save(room);
 
         ChatMessageDto dto = chatMapper.toMessage(message);
@@ -213,20 +214,35 @@ public class ChatServiceImpl implements ChatService {
         ChatRoom room = chatRoomRepository.findById(roomDto.id())
                 .orElseThrow(() -> new NotFoundException("Room not found"));
 
+        Instant sentAt = nextMonotonicSentAt(room.getId());
         ChatMessage message = new ChatMessage();
         message.setChatRoom(room);
         message.setSender(room.getSeller()); // System messages can appear from seller or we need a system user. For now, use seller, or modify ChatMessage to support system messages.
         // Let's modify the messageContent to indicate it's a system message.
         message.setMessageContent("SYSTEM: " + content);
-        message.setSentAt(Instant.now());
+        message.setSentAt(sentAt);
         message = chatMessageRepository.save(message);
 
-        room.setUpdatedAt(Instant.now());
+        room.setUpdatedAt(sentAt);
         chatRoomRepository.save(room);
 
         ChatMessageDto dto = chatMapper.toMessage(message);
 
         publishMessage(room, dto);
+    }
+
+    private Instant nextMonotonicSentAt(UUID roomId) {
+        Instant now = Instant.now();
+        if (roomId == null) {
+            return now;
+        }
+        Instant latest = chatMessageRepository.findFirstByChatRoomIdOrderBySentAtDesc(roomId)
+                .map(ChatMessage::getSentAt)
+                .orElse(null);
+        if (latest != null && !now.isAfter(latest)) {
+            return latest.plusMillis(1);
+        }
+        return now;
     }
 
     private void publishMessage(ChatRoom room, ChatMessageDto dto) {

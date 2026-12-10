@@ -46,8 +46,9 @@ class NegotiationServiceImplTest {
         Post post = post(user());
         when(posts.findByIdForUpdate(post.getId())).thenReturn(Optional.of(post));
         when(users.findById(buyer.getId())).thenReturn(Optional.of(buyer));
-        when(negotiations.countRejectedNegotiations(post.getId(), buyer.getId())).thenReturn(1L);
-        when(negotiations.findMaxRejectedPrice(post.getId(), buyer.getId())).thenReturn(Optional.empty());
+        when(negotiations.countRejectedNegotiationsByRole(post.getId(), buyer.getId(), "BUYER")).thenReturn(1L);
+        when(negotiations.findMaxRejectedPriceByRole(post.getId(), buyer.getId(), "BUYER")).thenReturn(Optional.empty());
+        when(negotiations.findMinRejectedPriceByRole(post.getId(), buyer.getId(), "SELLER")).thenReturn(Optional.empty());
         when(negotiations.save(any(Negotiation.class))).thenAnswer(invocation -> {
             Negotiation n = invocation.getArgument(0);
             if (n.getId() == null) {
@@ -55,7 +56,7 @@ class NegotiationServiceImplTest {
             }
             return n;
         });
-        var request = new NegotiationRequestDTO(post.getId(), new BigDecimal("40"));
+        var request = new NegotiationRequestDTO(post.getId(), new BigDecimal("40000"));
 
         var limitOne = new NegotiationServiceImpl(
                 negotiations, posts, users, chatService, 1, 2L, 24L, MapperTestSupport.mapper(NegotiationMapper.class));
@@ -134,7 +135,7 @@ class NegotiationServiceImplTest {
 
         var service = new NegotiationServiceImpl(
                 negotiations, posts, users, chatService, 3, 24L, 24L, MapperTestSupport.mapper(NegotiationMapper.class));
-        var request = new SellerCounterOfferRequestDTO(post.getId(), buyer.getId(), new BigDecimal("85"));
+        var request = new SellerCounterOfferRequestDTO(post.getId(), buyer.getId(), new BigDecimal("85000"));
 
         Instant before = Instant.now().plus(24, ChronoUnit.HOURS).minusSeconds(2);
         var result = service.createSellerCounterOffer(seller.getId(), request);
@@ -142,7 +143,7 @@ class NegotiationServiceImplTest {
 
         assertEquals(NegotiationStatus.PENDING, result.status());
         assertEquals("SELLER", result.proposedByRole());
-        assertEquals(new BigDecimal("85"), result.offeredPrice());
+        assertEquals(new BigDecimal("85000"), result.offeredPrice());
         assertEquals(buyer.getId(), result.buyerId());
         assertEquals(seller.getId(), result.sellerId());
         assertNotNull(result.expiredAt());
@@ -154,7 +155,7 @@ class NegotiationServiceImplTest {
         String payload = payloadCaptor.getValue();
         assertTrue(payload.contains("\"type\":\"OFFER\""));
         assertTrue(payload.contains("\"status\":\"PENDING\""));
-        assertTrue(payload.contains("\"price\":85"));
+        assertTrue(payload.contains("\"price\":85000"));
         assertTrue(payload.contains("\"senderRole\":\"seller\""));
         assertTrue(payload.contains("\"expiredAt\":"));
     }
@@ -186,7 +187,7 @@ class NegotiationServiceImplTest {
                 seller.getId(), new SellerCounterOfferRequestDTO(post.getId(), seller.getId(), new BigDecimal("80"))));
         // Price >= original price
         assertThrows(BadRequestException.class, () -> service.createSellerCounterOffer(
-                seller.getId(), new SellerCounterOfferRequestDTO(post.getId(), buyer.getId(), new BigDecimal("100"))));
+                seller.getId(), new SellerCounterOfferRequestDTO(post.getId(), buyer.getId(), new BigDecimal("100000"))));
         // Price <= 0
         assertThrows(BadRequestException.class, () -> service.createSellerCounterOffer(
                 seller.getId(), new SellerCounterOfferRequestDTO(post.getId(), buyer.getId(), BigDecimal.ZERO)));
@@ -384,11 +385,100 @@ class NegotiationServiceImplTest {
                 negotiations, posts, users, chatService, 3, 24L, 24L, MapperTestSupport.mapper(NegotiationMapper.class));
 
         var created = service.createSellerCounterOffer(
-                seller.getId(), new SellerCounterOfferRequestDTO(post.getId(), buyer.getId(), new BigDecimal("85")));
+                seller.getId(), new SellerCounterOfferRequestDTO(post.getId(), buyer.getId(), new BigDecimal("85000")));
 
         assertEquals(NegotiationStatus.EXPIRED, oldExpired.getStatus());
         assertEquals(NegotiationStatus.PENDING, created.status());
         assertEquals("SELLER", created.proposedByRole());
+    }
+
+    @Test
+    void enforcesMultipleOf1000AndFloorCeilingConvergenceForBothRoles() {
+        var negotiations = mock(NegotiationRepository.class);
+        var posts = mock(PostRepository.class);
+        var users = mock(UserRepository.class);
+        var chatService = mock(ChatService.class);
+
+        User seller = user();
+        User buyer = user();
+        Post post = post(seller);
+        post.setPrice(new BigDecimal("1500000"));
+
+        when(posts.findByIdForUpdate(post.getId())).thenReturn(Optional.of(post));
+        when(users.findById(buyer.getId())).thenReturn(Optional.of(buyer));
+        when(negotiations.findByPostIdAndBuyerIdAndStatusIn(eq(post.getId()), eq(buyer.getId()), any()))
+                .thenReturn(List.of());
+        // Floor = 1,200,000 (Buyer rejected), Ceiling = 1,400,000 (Seller rejected)
+        when(negotiations.findMaxRejectedPriceByRole(post.getId(), buyer.getId(), "BUYER"))
+                .thenReturn(Optional.of(new BigDecimal("1200000")));
+        when(negotiations.findMinRejectedPriceByRole(post.getId(), buyer.getId(), "SELLER"))
+                .thenReturn(Optional.of(new BigDecimal("1400000")));
+        when(negotiations.save(any(Negotiation.class))).thenAnswer(inv -> {
+            Negotiation n = inv.getArgument(0);
+            if (n.getId() == null) n.setId(UUID.randomUUID());
+            return n;
+        });
+
+        var service = new NegotiationServiceImpl(
+                negotiations, posts, users, chatService, 3, 24L, 24L, MapperTestSupport.mapper(NegotiationMapper.class));
+
+        // Non-multiple of 1000 rejected
+        assertThrows(BadRequestException.class, () -> service.createNegotiation(
+                buyer.getId(), new NegotiationRequestDTO(post.getId(), new BigDecimal("1300500"))));
+        assertThrows(BadRequestException.class, () -> service.createSellerCounterOffer(
+                seller.getId(), new SellerCounterOfferRequestDTO(post.getId(), buyer.getId(), new BigDecimal("1350100"))));
+
+        // Buyer cannot drop <= floor (1,200,000) or >= ceiling (1,400,000)
+        assertThrows(BadRequestException.class, () -> service.createNegotiation(
+                buyer.getId(), new NegotiationRequestDTO(post.getId(), new BigDecimal("1200000"))));
+        assertThrows(BadRequestException.class, () -> service.createNegotiation(
+                buyer.getId(), new NegotiationRequestDTO(post.getId(), new BigDecimal("1400000"))));
+
+        // Seller cannot raise >= ceiling (1,400,000) or drop <= floor (1,200,000)
+        assertThrows(BadRequestException.class, () -> service.createSellerCounterOffer(
+                seller.getId(), new SellerCounterOfferRequestDTO(post.getId(), buyer.getId(), new BigDecimal("1450000"))));
+        assertThrows(BadRequestException.class, () -> service.createSellerCounterOffer(
+                seller.getId(), new SellerCounterOfferRequestDTO(post.getId(), buyer.getId(), new BigDecimal("1150000"))));
+
+        // Strictly inside (1,200,000, 1,400,000) and multiple of 1,000 -> accepted for both
+        var buyerOk = service.createNegotiation(
+                buyer.getId(), new NegotiationRequestDTO(post.getId(), new BigDecimal("1300000")));
+        assertEquals(new BigDecimal("1300000"), buyerOk.offeredPrice());
+
+        var sellerOk = service.createSellerCounterOffer(
+                seller.getId(), new SellerCounterOfferRequestDTO(post.getId(), buyer.getId(), new BigDecimal("1350000")));
+        assertEquals(new BigDecimal("1350000"), sellerOk.offeredPrice());
+    }
+
+    @Test
+    void blocksBothRolesWhenNegotiationRangeDeadlocksAt1000Step() {
+        var negotiations = mock(NegotiationRepository.class);
+        var posts = mock(PostRepository.class);
+        var users = mock(UserRepository.class);
+        var chatService = mock(ChatService.class);
+
+        User seller = user();
+        User buyer = user();
+        Post post = post(seller);
+        post.setPrice(new BigDecimal("20000"));
+
+        when(posts.findByIdForUpdate(post.getId())).thenReturn(Optional.of(post));
+        when(users.findById(buyer.getId())).thenReturn(Optional.of(buyer));
+        when(negotiations.findByPostIdAndBuyerIdAndStatusIn(eq(post.getId()), eq(buyer.getId()), any()))
+                .thenReturn(List.of());
+        // Exact user scenario: floor = 13,000, ceiling = 14,000 -> gap = 1,000 -> deadlocked!
+        when(negotiations.findMaxRejectedPriceByRole(post.getId(), buyer.getId(), "BUYER"))
+                .thenReturn(Optional.of(new BigDecimal("13000")));
+        when(negotiations.findMinRejectedPriceByRole(post.getId(), buyer.getId(), "SELLER"))
+                .thenReturn(Optional.of(new BigDecimal("14000")));
+
+        var service = new NegotiationServiceImpl(
+                negotiations, posts, users, chatService, 3, 24L, 24L, MapperTestSupport.mapper(NegotiationMapper.class));
+
+        assertThrows(BadRequestException.class, () -> service.createNegotiation(
+                buyer.getId(), new NegotiationRequestDTO(post.getId(), new BigDecimal("14000"))));
+        assertThrows(BadRequestException.class, () -> service.createSellerCounterOffer(
+                seller.getId(), new SellerCounterOfferRequestDTO(post.getId(), buyer.getId(), new BigDecimal("13000"))));
     }
 
     private static User user() {
@@ -402,7 +492,7 @@ class NegotiationServiceImplTest {
         post.setId(UUID.randomUUID());
         post.setUser(seller);
         post.setStatus("ACTIVE");
-        post.setPrice(new BigDecimal("100"));
+        post.setPrice(new BigDecimal("100000"));
         post.setTitle("Test Product");
         return post;
     }

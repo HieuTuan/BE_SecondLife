@@ -29,9 +29,12 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.text.DecimalFormat;
+import java.text.DecimalFormatSymbols;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
 
@@ -39,6 +42,7 @@ import java.util.UUID;
 public class NegotiationServiceImpl implements NegotiationService {
     private static final String ROLE_BUYER = "BUYER";
     private static final String ROLE_SELLER = "SELLER";
+    private static final BigDecimal PRICE_STEP = new BigDecimal("1000");
     private static final long DEFAULT_PENDING_TTL_HOURS = 24L;
 
     private static final Set<String> ALLOWED_NEGOTIATION_SORT_PROPERTIES = Set.of(
@@ -119,22 +123,8 @@ public class NegotiationServiceImpl implements NegotiationService {
             throw new BadRequestException("You already have an active negotiation for this post");
         }
 
-        long rejectedCount = negotiationRepository.countRejectedNegotiations(post.getId(), buyerId);
-        if (rejectedCount >= maxRejections) {
-            throw new BadRequestException("You have reached the maximum number of rejected negotiations for this post");
-        }
-
         BigDecimal offeredPrice = requestDTO.offeredPrice();
-
-        BigDecimal maxRejectedPrice = negotiationRepository.findMaxRejectedPrice(post.getId(), buyerId)
-                .orElse(BigDecimal.ZERO);
-        if (offeredPrice.compareTo(maxRejectedPrice) <= 0) {
-            throw new BadRequestException("Offered price must be strictly greater than your highest rejected price: " + maxRejectedPrice);
-        }
-
-        if (offeredPrice.compareTo(post.getPrice()) >= 0) {
-            throw new BadRequestException("Offered price must be lower than the original price");
-        }
+        validateNegotiationOffer(post, buyerId, offeredPrice, ROLE_BUYER);
 
         Negotiation negotiation = new Negotiation();
         negotiation.setPost(post);
@@ -147,6 +137,7 @@ public class NegotiationServiceImpl implements NegotiationService {
         negotiation = negotiationRepository.save(negotiation);
 
         sendOfferSystemMessage(negotiation);
+        notifyIfNegotiationClosedAfterReject(negotiation);
 
         if (notificationService != null && post.getUser() != null) {
             notificationService.notify(
@@ -193,13 +184,7 @@ public class NegotiationServiceImpl implements NegotiationService {
         }
 
         BigDecimal offeredPrice = requestDTO.offeredPrice();
-        if (offeredPrice == null || offeredPrice.compareTo(BigDecimal.ZERO) <= 0) {
-            throw new BadRequestException("Offered price must be greater than 0");
-        }
-
-        if (offeredPrice.compareTo(post.getPrice()) >= 0) {
-            throw new BadRequestException("Offered price must be lower than the original price");
-        }
+        validateNegotiationOffer(post, buyerId, offeredPrice, ROLE_SELLER);
 
         Negotiation negotiation = new Negotiation();
         negotiation.setPost(post);
@@ -212,6 +197,7 @@ public class NegotiationServiceImpl implements NegotiationService {
         negotiation = negotiationRepository.save(negotiation);
 
         sendOfferSystemMessage(negotiation);
+        notifyIfNegotiationClosedAfterReject(negotiation);
 
         if (notificationService != null) {
             notificationService.notify(
@@ -344,6 +330,7 @@ public class NegotiationServiceImpl implements NegotiationService {
         negotiation = negotiationRepository.save(negotiation);
 
         sendOfferSystemMessage(negotiation);
+        notifyIfNegotiationClosedAfterReject(negotiation);
 
         if (notificationService != null) {
             if (sellerProposed && negotiation.getPost() != null && negotiation.getPost().getUser() != null) {
@@ -398,6 +385,7 @@ public class NegotiationServiceImpl implements NegotiationService {
         negotiation = negotiationRepository.save(negotiation);
 
         sendOfferSystemMessage(negotiation);
+        notifyIfNegotiationClosedAfterReject(negotiation);
 
         if (notificationService != null) {
             if (sellerProposed && negotiation.getBuyer() != null) {
@@ -456,6 +444,86 @@ public class NegotiationServiceImpl implements NegotiationService {
             }
         }
         return hasActive;
+    }
+
+    private void validateNegotiationOffer(Post post, UUID buyerId, BigDecimal offeredPrice, String proposerRole) {
+        if (offeredPrice == null || offeredPrice.compareTo(PRICE_STEP) < 0) {
+            throw new BadRequestException("Mức giá đề xuất phải tối thiểu 1.000đ");
+        }
+        if (offeredPrice.remainder(PRICE_STEP).compareTo(BigDecimal.ZERO) != 0) {
+            throw new BadRequestException("Mức giá đề xuất phải là bội số của 1.000đ");
+        }
+
+        long roleRejectedCount = negotiationRepository.countRejectedNegotiationsByRole(
+                post.getId(), buyerId, proposerRole);
+        if (roleRejectedCount >= maxRejections) {
+            if (ROLE_SELLER.equals(proposerRole)) {
+                throw new BadRequestException(
+                        "Bạn đã hết số lần đề xuất giá ngược bị từ chối tối đa (" + maxRejections + " lần) với người mua này");
+            }
+            throw new BadRequestException(
+                    "Bạn đã hết số lần đề xuất giá bị từ chối tối đa (" + maxRejections + " lần) cho sản phẩm này");
+        }
+
+        BigDecimal floor = negotiationRepository.findMaxRejectedPriceByRole(post.getId(), buyerId, ROLE_BUYER)
+                .orElse(BigDecimal.ZERO);
+        BigDecimal minSellerRejected = negotiationRepository.findMinRejectedPriceByRole(post.getId(), buyerId, ROLE_SELLER)
+                .orElse(null);
+        BigDecimal ceiling = (minSellerRejected != null && minSellerRejected.compareTo(post.getPrice()) < 0)
+                ? minSellerRejected
+                : post.getPrice();
+
+        if (ceiling.subtract(floor).compareTo(PRICE_STEP) <= 0) {
+            throw new BadRequestException(
+                    "Thương lượng đã kết thúc do không còn khoảng giá phù hợp giữa hai bên. Người mua có thể đặt mua theo giá niêm yết.");
+        }
+        if (floor.compareTo(BigDecimal.ZERO) > 0 && offeredPrice.compareTo(floor) <= 0) {
+            throw new BadRequestException(
+                    "Mức giá đề xuất phải lớn hơn mức giá cao nhất người mua đã bị từ chối (" + formatVnd(floor) + ")");
+        }
+        if (offeredPrice.compareTo(ceiling) >= 0) {
+            if (minSellerRejected != null && ceiling.compareTo(minSellerRejected) == 0) {
+                throw new BadRequestException(
+                        "Mức giá đề xuất phải thấp hơn mức giá thấp nhất người bán đã bị từ chối (" + formatVnd(ceiling) + ")");
+            }
+            throw new BadRequestException(
+                    "Mức giá đề xuất phải thấp hơn giá niêm yết (" + formatVnd(ceiling) + ")");
+        }
+    }
+
+    private void notifyIfNegotiationClosedAfterReject(Negotiation rejected) {
+        if (rejected == null || rejected.getPost() == null || rejected.getBuyer() == null) {
+            return;
+        }
+        UUID postId = rejected.getPost().getId();
+        UUID buyerId = rejected.getBuyer().getId();
+        BigDecimal floor = negotiationRepository.findMaxRejectedPriceByRole(postId, buyerId, ROLE_BUYER)
+                .orElse(BigDecimal.ZERO);
+        BigDecimal minSellerRejected = negotiationRepository.findMinRejectedPriceByRole(postId, buyerId, ROLE_SELLER)
+                .orElse(null);
+        BigDecimal ceiling = (minSellerRejected != null && minSellerRejected.compareTo(rejected.getPost().getPrice()) < 0)
+                ? minSellerRejected
+                : rejected.getPost().getPrice();
+        boolean deadlocked = ceiling != null && ceiling.subtract(floor).compareTo(PRICE_STEP) <= 0;
+
+        long buyerRejected = negotiationRepository.countRejectedNegotiationsByRole(postId, buyerId, ROLE_BUYER);
+        long sellerRejected = negotiationRepository.countRejectedNegotiationsByRole(postId, buyerId, ROLE_SELLER);
+        boolean bothExhausted = buyerRejected >= maxRejections && sellerRejected >= maxRejections;
+
+        if (deadlocked || bothExhausted) {
+            chatService.sendSystemMessage(
+                    postId,
+                    buyerId,
+                    "{\"type\":\"SYSTEM\",\"message\":\"Thương lượng giá đã kết thúc do hai bên không tìm được mức giá phù hợp. Người mua vẫn có thể đặt mua theo giá niêm yết.\"}"
+            );
+        }
+    }
+
+    private String formatVnd(BigDecimal amount) {
+        DecimalFormatSymbols symbols = new DecimalFormatSymbols(Locale.forLanguageTag("vi-VN"));
+        symbols.setGroupingSeparator('.');
+        DecimalFormat df = new DecimalFormat("#,##0", symbols);
+        return df.format(amount) + "đ";
     }
 
     private void expireIfPendingTimedOut(Negotiation negotiation) {

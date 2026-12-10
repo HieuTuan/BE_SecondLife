@@ -24,8 +24,38 @@ public interface NegotiationRepository extends JpaRepository<Negotiation, UUID>,
     @Query("SELECT MAX(n.offeredPrice) FROM Negotiation n WHERE n.post.id = :postId AND n.buyer.id = :buyerId AND n.status = com.secondlife.secondlife.enums.NegotiationStatus.REJECTED")
     Optional<BigDecimal> findMaxRejectedPrice(@Param("postId") UUID postId, @Param("buyerId") UUID buyerId);
 
+    @Query("""
+            SELECT MAX(n.offeredPrice) FROM Negotiation n
+            WHERE n.post.id = :postId AND n.buyer.id = :buyerId
+              AND n.status = com.secondlife.secondlife.enums.NegotiationStatus.REJECTED
+              AND UPPER(COALESCE(n.proposedByRole, 'BUYER')) = UPPER(:proposedByRole)
+            """)
+    Optional<BigDecimal> findMaxRejectedPriceByRole(@Param("postId") UUID postId,
+                                                    @Param("buyerId") UUID buyerId,
+                                                    @Param("proposedByRole") String proposedByRole);
+
+    @Query("""
+            SELECT MIN(n.offeredPrice) FROM Negotiation n
+            WHERE n.post.id = :postId AND n.buyer.id = :buyerId
+              AND n.status = com.secondlife.secondlife.enums.NegotiationStatus.REJECTED
+              AND UPPER(COALESCE(n.proposedByRole, 'BUYER')) = UPPER(:proposedByRole)
+            """)
+    Optional<BigDecimal> findMinRejectedPriceByRole(@Param("postId") UUID postId,
+                                                    @Param("buyerId") UUID buyerId,
+                                                    @Param("proposedByRole") String proposedByRole);
+
     @Query("SELECT COUNT(n) FROM Negotiation n WHERE n.post.id = :postId AND n.buyer.id = :buyerId AND n.status = com.secondlife.secondlife.enums.NegotiationStatus.REJECTED")
     long countRejectedNegotiations(@Param("postId") UUID postId, @Param("buyerId") UUID buyerId);
+
+    @Query("""
+            SELECT COUNT(n) FROM Negotiation n
+            WHERE n.post.id = :postId AND n.buyer.id = :buyerId
+              AND n.status = com.secondlife.secondlife.enums.NegotiationStatus.REJECTED
+              AND UPPER(COALESCE(n.proposedByRole, 'BUYER')) = UPPER(:proposedByRole)
+            """)
+    long countRejectedNegotiationsByRole(@Param("postId") UUID postId,
+                                         @Param("buyerId") UUID buyerId,
+                                         @Param("proposedByRole") String proposedByRole);
 
     @Query("SELECT COUNT(n) > 0 FROM Negotiation n WHERE n.post.id = :postId AND n.buyer.id = :buyerId AND n.status IN :statuses")
     boolean existsByPostIdAndBuyerIdAndStatusIn(@Param("postId") UUID postId, @Param("buyerId") UUID buyerId, @Param("statuses") List<NegotiationStatus> statuses);
