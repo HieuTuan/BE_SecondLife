@@ -101,6 +101,7 @@ public class ListingPublicationServiceImpl implements ListingPublicationService 
     @Transactional(propagation = Propagation.MANDATORY)
     public void markReadyToPublish(Post post) {
         post.setStatus("READY_TO_PUBLISH");
+        post.setRejectionReason(null);
         posts.save(post);
     }
 

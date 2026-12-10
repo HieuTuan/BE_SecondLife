@@ -618,6 +618,94 @@ class InspectionServiceImplWorkflowTest {
         verify(postRepository, times(1)).save(post);
     }
 
+    @Test
+    @DisplayName("Pre-listing AT_HOME PASSED -> Bỏ qua AI scan lại, cho READY_TO_PUBLISH và xóa rejectionReason")
+    void testPreListingAtHomePassedMarksReadyToPublishWithoutAiRescan() {
+        order.setOrderType(InspectionOrderType.AT_HOME);
+        order.setInspectionScope(InspectionScope.PRE_LISTING);
+        order.setFeePayer(InspectionFeePayer.SELLER_PAYS);
+        order.setBuyerFeeShare(BigDecimal.ZERO);
+        order.setBuyerCommitmentDeposit(BigDecimal.ZERO);
+        order.setSellerPaidAt(Instant.now());
+        order.setStatus("INSPECTING");
+        post.setStatus("PENDING_INSPECTION");
+        post.setRejectionReason("AI cũ từng cảnh báo");
+
+        when(inspectionOrderRepository.findByIdForUpdate(order.getId())).thenReturn(Optional.of(order));
+        when(postRepository.findByIdForUpdate(post.getId())).thenReturn(Optional.of(post));
+        when(inspectionOrderRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+
+        InspectionResultRequest resultReq = new InspectionResultRequest(
+                "PASSED",
+                "Máy hoạt động tốt, đúng mô tả",
+                null,
+                null,
+                null,
+                null,
+                92,
+                "GOOD",
+                null,
+                null,
+                null,
+                List.of(proofPhoto())
+        );
+
+        service.submitResult(order.getId(), inspector.getId(), resultReq);
+
+        assertEquals("COMPLETED", order.getStatus());
+        assertNull(post.getRejectionReason());
+        verify(feeSettlementService).settle(order, InspectionSettlementOutcome.PRE_LISTING_PASSED, resultReq.note());
+        verify(publication).markReadyToPublish(post);
+        verifyNoInteractions(googleChatGateway);
+    }
+
+    @Test
+    @DisplayName("Pre-listing AT_CENTER PASSED -> Bỏ qua AI scan lại, giữ PENDING_INSPECTION chờ trả hàng")
+    void testPreListingAtCenterPassedKeepsPendingInspectionWithoutAiRescan() {
+        order.setOrderType(InspectionOrderType.AT_CENTER);
+        order.setInspectionScope(InspectionScope.PRE_LISTING);
+        order.setFeePayer(InspectionFeePayer.SELLER_PAYS);
+        order.setBuyerFeeShare(BigDecimal.ZERO);
+        order.setBuyerCommitmentDeposit(BigDecimal.ZERO);
+        order.setSellerPaidAt(Instant.now());
+        order.setStatus("INSPECTING");
+        post.setStatus("PENDING_INSPECTION");
+        post.setRejectionReason("Lý do cũ");
+
+        com.secondlife.secondlife.entity.Shipment inbound = new com.secondlife.secondlife.entity.Shipment();
+        inbound.setLeg("SELLER_TO_CENTER");
+        inbound.setStatus("DELIVERED");
+        when(shipments.findByInspectionOrderIdOrderByCreatedAtAsc(order.getId())).thenReturn(List.of(inbound));
+        when(inspectionOrderRepository.findByIdForUpdate(order.getId())).thenReturn(Optional.of(order));
+        when(postRepository.findByIdForUpdate(post.getId())).thenReturn(Optional.of(post));
+        when(inspectionOrderRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+
+        InspectionResultRequest resultReq = new InspectionResultRequest(
+                "PASSED",
+                "Đạt chuẩn tại trung tâm",
+                null,
+                null,
+                null,
+                null,
+                95,
+                "LIKE_NEW",
+                null,
+                null,
+                null,
+                List.of(proofPhoto())
+        );
+
+        service.submitResult(order.getId(), inspector.getId(), resultReq);
+
+        assertEquals("COMPLETED", order.getStatus());
+        assertEquals("PENDING_INSPECTION", post.getStatus());
+        assertNull(post.getRejectionReason());
+        verify(feeSettlementService).settle(order, InspectionSettlementOutcome.PRE_LISTING_PASSED, resultReq.note());
+        verify(publication, never()).markReadyToPublish(any());
+        verify(postRepository).save(post);
+        verifyNoInteractions(googleChatGateway);
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"AT_HOME", "AT_CENTER"})
     void buyerCanSaveDeliveryAddressOnlyWhileWaitingForPurchase(String inspectionType) {

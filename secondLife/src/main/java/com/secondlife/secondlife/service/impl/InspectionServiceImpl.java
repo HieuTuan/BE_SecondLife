@@ -83,7 +83,6 @@ import com.secondlife.secondlife.service.TamperSealService;
 import com.secondlife.secondlife.service.WalletService;
 
 import lombok.extern.slf4j.Slf4j;
-import com.secondlife.secondlife.integration.ai.ListingModeration;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.Page;
@@ -1739,22 +1738,15 @@ public class InspectionServiceImpl implements InspectionService {
 
             if (order.getInspectionScope() == InspectionScope.PRE_LISTING) {
                 feeSettlementService.settle(order, InspectionSettlementOutcome.PRE_LISTING_PASSED, request.note());
-                if ("PENDING_INSPECTION".equals(post.getStatus()) || "PENDING_APPROVAL".equals(post.getStatus())) {
-                    String scanResult = ListingModeration.review(googleChatGateway, post);
-                    if ("APPROVED".equals(scanResult)) {
-                        if (order.getOrderType() == InspectionOrderType.AT_CENTER) {
-                            post.setStatus("PENDING_INSPECTION");
-                            postRepository.save(post);
-                        } else {
-                            publication.markReadyToPublish(post);
-                        }
-                    } else {
-                        String reason = scanResult.contains(":")
-                                ? scanResult.substring(scanResult.indexOf(":") + 1).trim()
-                                : "AI final check failed";
-                        post.setStatus("REJECTED");
-                        post.setRejectionReason("Post failed final AI scan after inspection: " + reason);
+                if ("PENDING_INSPECTION".equals(post.getStatus())
+                        || "PENDING_APPROVAL".equals(post.getStatus())
+                        || "REJECTED".equals(post.getStatus())) {
+                    post.setRejectionReason(null);
+                    if (order.getOrderType() == InspectionOrderType.AT_CENTER) {
+                        post.setStatus("PENDING_INSPECTION");
                         postRepository.save(post);
+                    } else {
+                        publication.markReadyToPublish(post);
                     }
                 }
                 order.setStatus(InspectionOrderStatus.COMPLETED.name());
