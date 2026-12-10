@@ -32,6 +32,7 @@ public interface SystemWalletService {
                                 BigDecimal reserveRefund);
     void lockForPackagePurchase();
     void recordPackageRevenue(TopupPackagePurchase purchase);
+    void lockForCreditPurchase();
     void recordCreditPurchaseRevenue(CreditPurchase purchase);
     SystemWalletResponse getWallet();
     SystemWalletBalanceDetails getBalanceDetails(SystemWalletBalanceDetails.Fund fund, Pageable pageable);
@@ -39,4 +40,5 @@ public interface SystemWalletService {
             SystemWalletTransactionType type, Boolean hasShipping, UUID orderId, SystemWalletFundCategory fundCategory, Pageable pageable);
     Page<SystemWalletPendingLalamoveShipmentResponse> getPendingLalamoveSettlements(String leg, String q, Pageable pageable);
     SystemWalletLalamoveSettlementResultResponse settleLalamoveShipments(SystemWalletLalamoveSettleRequest request, UUID actorId);
+    void autoSettleLalamoveShipmentIfPossible(UUID shipmentId, UUID lalamovePaymentId, String paymentCode);
 }

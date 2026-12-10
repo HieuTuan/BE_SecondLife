@@ -57,7 +57,7 @@ public class CreditPurchaseServiceImpl implements CreditPurchaseService {
         }
 
         // Follow the system wallet lock order used by order, inspection, and package purchases.
-        systemWalletService.lockForPackagePurchase();
+        systemWalletService.lockForCreditPurchase();
 
         CreditPurchase purchase = new CreditPurchase();
         purchase.setUserId(sellerId);
@@ -87,6 +87,7 @@ public class CreditPurchaseServiceImpl implements CreditPurchaseService {
         grant(purchase, CreditType.VALUATION, purchase.getValuationQuantity());
         grant(purchase, CreditType.AI_CHAT, purchase.getAiChatQuantity());
 
+        // Recognize credit purchase revenue in SystemWallet
         systemWalletService.recordCreditPurchaseRevenue(purchase);
 
         return creditMapper.toPurchaseResponse(purchase);

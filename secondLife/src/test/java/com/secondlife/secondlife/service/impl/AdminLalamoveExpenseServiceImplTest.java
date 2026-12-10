@@ -29,6 +29,7 @@ import com.secondlife.secondlife.repository.PlatformFundSourceAccountRepository;
 import com.secondlife.secondlife.repository.ShipmentRepository;
 import com.secondlife.secondlife.repository.UserRepository;
 import com.secondlife.secondlife.service.FundSourceService;
+import com.secondlife.secondlife.service.SystemWalletService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -74,6 +75,8 @@ class AdminLalamoveExpenseServiceImplTest {
     private UserRepository userRepository;
     @Mock
     private FundSourceService fundSourceService;
+    @Mock
+    private SystemWalletService systemWalletService;
 
     private LalamoveProperties lalamoveProperties;
     private AdminLalamoveExpenseServiceImpl service;
@@ -89,6 +92,7 @@ class AdminLalamoveExpenseServiceImplTest {
                 accountRepository,
                 userRepository,
                 fundSourceService,
+                systemWalletService,
                 lalamoveProperties,
                 new LalamoveExpenseMapper(Mappers.getMapper(LalamoveExpenseMapper.Delegate.class))
         );

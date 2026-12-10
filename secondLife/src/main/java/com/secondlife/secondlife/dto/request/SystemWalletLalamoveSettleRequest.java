@@ -1,7 +1,6 @@
 package com.secondlife.secondlife.dto.request;
 
 import io.swagger.v3.oas.annotations.media.Schema;
-import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
@@ -15,9 +14,8 @@ public record SystemWalletLalamoveSettleRequest(
         @Schema(description = "Danh sách ID các vận đơn Lalamove đã giao xong cần quyết toán trừ quỹ cước")
         List<@NotNull UUID> shipmentIds,
 
-        @NotBlank(message = "Mã chứng từ / hóa đơn thanh toán Lalamove không được để trống")
         @Size(max = 120, message = "Mã chứng từ không được vượt quá 120 ký tự")
-        @Schema(description = "Mã bill, mã hóa đơn hoặc mã giao dịch chuyển khoản / nạp ví Lalamove")
+        @Schema(description = "Mã bill, mã hóa đơn hoặc mã giao dịch Lalamove (để trống hệ thống tự điền theo chứng từ hoặc sinh mã đợt)")
         String settlementReference,
 
         @Schema(description = "ID chứng từ lalamove_payments đã ghi nhận trước (nếu có)")

@@ -1,6 +1,7 @@
 package com.secondlife.secondlife.service.impl;
 
 import com.secondlife.secondlife.dto.request.FundReconciliationUpdateRequest;
+import com.secondlife.secondlife.dto.request.FundSourceAssignAccountRequest;
 import com.secondlife.secondlife.dto.request.FundSourceStatusUpdateRequest;
 import com.secondlife.secondlife.dto.request.PlatformFundSourceAccountRequest;
 import com.secondlife.secondlife.dto.response.FundFlowSummaryResponse;
@@ -68,6 +69,7 @@ import org.mapstruct.factory.Mappers;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -931,6 +933,138 @@ class FundSourceServiceImplTest {
                 "WALLET_WITHDRAW".equals(e.eventType()) && "OUTFLOW".equals(e.direction())));
         assertTrue(trace.events().stream().anyMatch(e ->
                 "WALLET_REFUND".equals(e.eventType()) && "INFLOW".equals(e.direction())));
+    }
+
+    @Test
+    void ensureDefaultSePaySourceAccountAndBackfill_createsAccountAndLinksHistoricalInflows() {
+        ReflectionTestUtils.setField(service, "sepayBankName", "MB");
+        ReflectionTestUtils.setField(service, "sepayBankAccountNumber", "0963646027");
+        ReflectionTestUtils.setField(service, "sepayBankAccountName", "Pham Do Dinh Phat");
+
+        when(accountRepository.findFirstByAccountNumberOrderByCreatedAtAsc("0963646027"))
+                .thenReturn(Optional.empty());
+        when(accountRepository.existsByInternalCodeIgnoreCase("SL-SEPAY-MAIN")).thenReturn(false);
+        when(accountRepository.save(any(PlatformFundSourceAccount.class))).thenAnswer(inv -> {
+            PlatformFundSourceAccount acc = inv.getArgument(0);
+            acc.setId(UUID.randomUUID());
+            return acc;
+        });
+
+        FundSourceTransaction historical = new FundSourceTransaction();
+        historical.setId(UUID.randomUUID());
+        historical.setDirection(FundFlowDirection.INFLOW);
+        historical.setTransactionType(FundSourceTransactionType.USER_DEPOSIT);
+        historical.setSepayTransactionId(998877L);
+        historical.setSourceAccountId(null);
+        historical.setSourceAccountCodeSnapshot("NOT_RECORDED");
+        historical.setReconciliationStatus(FundReconciliationStatus.NOT_RECORDED);
+        historical.setTransactionStatus(FundTransactionStatus.RECORDED);
+
+        when(transactionRepository.findBySourceAccountIdIsNullAndDirectionAndTransactionTypeInAndTransactionStatusNot(
+                eq(FundFlowDirection.INFLOW), any(), eq(FundTransactionStatus.CANCELLED)))
+                .thenReturn(List.of(historical));
+        when(transactionRepository.save(any(FundSourceTransaction.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        service.ensureDefaultSePaySourceAccountAndBackfill();
+
+        ArgumentCaptor<PlatformFundSourceAccount> accCaptor = ArgumentCaptor.forClass(PlatformFundSourceAccount.class);
+        verify(accountRepository).save(accCaptor.capture());
+        PlatformFundSourceAccount created = accCaptor.getValue();
+        assertEquals("SL-SEPAY-MAIN", created.getInternalCode());
+        assertEquals("MB Bank", created.getBankName());
+        assertEquals(FundSourcePurpose.BOTH, created.getPurpose());
+        assertTrue(created.isAllowStaffWithdrawal());
+        assertEquals(FundSourceAccountStatus.ACTIVE, created.getStatus());
+
+        assertEquals(created.getId(), historical.getSourceAccountId());
+        assertEquals("SL-SEPAY-MAIN", historical.getSourceAccountCodeSnapshot());
+        assertEquals(FundReconciliationStatus.PENDING_RECONCILIATION, historical.getReconciliationStatus());
+    }
+
+    @Test
+    void ensureDefaultSePaySourceAccountAndBackfill_respectsExistingAdminInactiveAccount() {
+        ReflectionTestUtils.setField(service, "sepayBankName", "MB");
+        ReflectionTestUtils.setField(service, "sepayBankAccountNumber", "0963646027");
+        ReflectionTestUtils.setField(service, "sepayBankAccountName", "Pham Do Dinh Phat");
+
+        PlatformFundSourceAccount adminDisabled = new PlatformFundSourceAccount();
+        adminDisabled.setId(UUID.randomUUID());
+        adminDisabled.setInternalCode("SL-SEPAY-MAIN");
+        adminDisabled.setAccountNumber("0963646027");
+        adminDisabled.setStatus(FundSourceAccountStatus.INACTIVE);
+        adminDisabled.setAllowStaffWithdrawal(false);
+
+        when(accountRepository.findFirstByAccountNumberOrderByCreatedAtAsc("0963646027"))
+                .thenReturn(Optional.of(adminDisabled));
+
+        service.ensureDefaultSePaySourceAccountAndBackfill();
+
+        verify(accountRepository, never()).save(any());
+        verifyNoInteractions(transactionRepository);
+    }
+
+    @Test
+    void assignSourceAccountToTransaction_unlocksNotRecordedAndSyncsWithdrawal() {
+        PlatformFundSourceAccount source = buildActivePayoutAccount();
+        WalletWithdrawal withdrawal = buildTransferredWithdrawal();
+
+        FundSourceTransaction tx = new FundSourceTransaction();
+        tx.setId(UUID.randomUUID());
+        tx.setTransactionCode("FS-20261209-001");
+        tx.setDirection(FundFlowDirection.OUTFLOW);
+        tx.setTransactionType(FundSourceTransactionType.USER_WITHDRAWAL);
+        tx.setWithdrawalId(withdrawal.getId());
+        tx.setSourceAccountId(null);
+        tx.setSourceAccountCodeSnapshot("NOT_RECORDED");
+        tx.setReconciliationStatus(FundReconciliationStatus.NOT_RECORDED);
+        tx.setTransactionStatus(FundTransactionStatus.RECORDED);
+        tx.setTransferStatus(FundTransferStatus.RECORDED);
+        tx.setAmount(new BigDecimal("500000.00"));
+        tx.setCurrency("VND");
+
+        when(transactionRepository.findByIdForUpdate(tx.getId())).thenReturn(Optional.of(tx));
+        when(accountRepository.findById(source.getId())).thenReturn(Optional.of(source));
+        when(transactionRepository.existsBySourceAccountIdAndExternalBankReferenceIgnoreCaseAndTransactionStatusNotAndIdNot(
+                eq(source.getId()), eq("FT-999888"), eq(FundTransactionStatus.CANCELLED), eq(tx.getId())))
+                .thenReturn(false);
+        when(transactionRepository.save(any(FundSourceTransaction.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(walletWithdrawalRepository.findById(withdrawal.getId())).thenReturn(Optional.of(withdrawal));
+        when(historyRepository.findByFundTransactionIdOrderByCreatedAtAsc(tx.getId())).thenReturn(List.of());
+
+        FundSourceTransactionResponse res = service.assignSourceAccountToTransaction(
+                tx.getId(),
+                new FundSourceAssignAccountRequest(source.getId(), "Đã đối chiếu sao kê ngân hàng", "FT-999888"),
+                adminId
+        );
+
+        assertEquals(source.getId(), res.sourceAccountId());
+        assertEquals(source.getInternalCode(), res.sourceAccountCode());
+        assertEquals(FundReconciliationStatus.PENDING_RECONCILIATION, res.reconciliationStatus());
+        assertEquals("FT-999888", res.externalBankReference());
+        assertEquals(source.getId(), withdrawal.getSourceAccountId());
+        assertEquals("FT-999888", withdrawal.getBankTransactionRef());
+        verify(walletWithdrawalRepository).save(withdrawal);
+    }
+
+    @Test
+    void assignSourceAccountToTransaction_rejectsIncompatiblePurpose() {
+        PlatformFundSourceAccount inflowOnly = buildActivePayoutAccount();
+        inflowOnly.setPurpose(FundSourcePurpose.INFLOW_ONLY);
+
+        FundSourceTransaction tx = new FundSourceTransaction();
+        tx.setId(UUID.randomUUID());
+        tx.setDirection(FundFlowDirection.OUTFLOW);
+        tx.setSourceAccountId(null);
+        tx.setTransactionStatus(FundTransactionStatus.RECORDED);
+
+        when(transactionRepository.findByIdForUpdate(tx.getId())).thenReturn(Optional.of(tx));
+        when(accountRepository.findById(inflowOnly.getId())).thenReturn(Optional.of(inflowOnly));
+
+        assertThrows(BadRequestException.class, () -> service.assignSourceAccountToTransaction(
+                tx.getId(),
+                new FundSourceAssignAccountRequest(inflowOnly.getId(), "Thử gán sai mục đích", null),
+                adminId
+        ));
     }
 
     private PlatformFundSourceAccount buildActivePayoutAccount() {

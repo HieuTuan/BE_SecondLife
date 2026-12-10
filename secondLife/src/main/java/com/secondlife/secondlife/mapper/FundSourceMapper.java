@@ -52,8 +52,13 @@ public class FundSourceMapper {
         );
     }
 
-    public StaffFundSourceOptionResponse toStaffOptionResponse(PlatformFundSourceAccount account) {
-        return delegate.toStaffOptionResponse(account);
+    public StaffFundSourceOptionResponse toStaffOptionResponse(PlatformFundSourceAccount account,
+                                                               BigDecimal totalInflow,
+                                                               BigDecimal totalOutflow) {
+        BigDecimal scaledInflow = FinanceFormatUtils.scaleMoney(totalInflow);
+        BigDecimal scaledOutflow = FinanceFormatUtils.scaleMoney(totalOutflow);
+        BigDecimal netRecordedFlow = FinanceFormatUtils.scaleMoney(scaledInflow.subtract(scaledOutflow));
+        return delegate.toStaffOptionResponse(account, scaledInflow, scaledOutflow, netRecordedFlow);
     }
 
     public FundSourceTransactionResponse toTransactionResponse(FundSourceTransaction tx,
@@ -110,8 +115,14 @@ public class FundSourceMapper {
                                                             long pendingReconciliationCount,
                                                             long mismatchCount);
 
-        @Mapping(target = "accountNumberMasked", source = "accountNumber", qualifiedByName = "maskAccountNumber")
-        StaffFundSourceOptionResponse toStaffOptionResponse(PlatformFundSourceAccount account);
+        @Mapping(target = "accountNumberMasked", source = "account.accountNumber", qualifiedByName = "maskAccountNumber")
+        @Mapping(target = "totalInflow", source = "totalInflow")
+        @Mapping(target = "totalOutflow", source = "totalOutflow")
+        @Mapping(target = "netRecordedFlow", source = "netRecordedFlow")
+        StaffFundSourceOptionResponse toStaffOptionResponse(PlatformFundSourceAccount account,
+                                                            BigDecimal totalInflow,
+                                                            BigDecimal totalOutflow,
+                                                            BigDecimal netRecordedFlow);
 
         @Mapping(target = "sourceAccountCode", source = "tx.sourceAccountCodeSnapshot")
         @Mapping(target = "sourceBankName", source = "tx.sourceBankNameSnapshot")

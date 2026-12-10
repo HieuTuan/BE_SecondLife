@@ -4,6 +4,7 @@ import com.secondlife.secondlife.dto.request.SystemWalletLalamoveSettleRequest;
 import com.secondlife.secondlife.dto.response.SystemWalletTransactionResponse;
 import com.secondlife.secondlife.entity.InspectionFeeSettlement;
 import com.secondlife.secondlife.entity.InspectionOrder;
+import com.secondlife.secondlife.entity.CreditPurchase;
 import com.secondlife.secondlife.entity.LalamovePayment;
 import com.secondlife.secondlife.entity.LalamovePaymentAllocation;
 import com.secondlife.secondlife.entity.Shipment;
@@ -363,6 +364,87 @@ class SystemWalletServiceImplTest {
         assertEquals("https://pod.lalamove.com/pod.png", row.lalamovePodUrl());
         assertEquals(0, new BigDecimal("42000.00").compareTo(row.lalamoveActualFee()));
         assertEquals("BILL-99", row.settlementReference());
+    }
+
+    @Test
+    void recordCreditPurchaseRevenueCreditsRevenueBalance() {
+        wallet.setRevenueBalance(new BigDecimal("100000.00"));
+        CreditPurchase purchase = new CreditPurchase();
+        purchase.setId(UUID.randomUUID());
+        purchase.setFinalFee(new BigDecimal("25000.00"));
+
+        when(transactions.save(any(SystemWalletTransaction.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        service.recordCreditPurchaseRevenue(purchase);
+
+        assertEquals(0, new BigDecimal("125000.00").compareTo(wallet.getRevenueBalance()));
+        ArgumentCaptor<SystemWalletTransaction> captor = ArgumentCaptor.forClass(SystemWalletTransaction.class);
+        verify(transactions).save(captor.capture());
+        SystemWalletTransaction saved = captor.getValue();
+        assertEquals(purchase.getId(), saved.getCreditPurchaseId());
+        assertEquals(SystemWalletTransactionType.CREDIT_PURCHASE_REVENUE, saved.getType());
+        assertEquals(0, new BigDecimal("25000.00").compareTo(saved.getRevenueDelta()));
+    }
+
+    @Test
+    void getWalletReturnsRevenueBreakdownAndEstimatedNetProfit() {
+        wallet.setHeldBalance(new BigDecimal("500000.00"));
+        wallet.setShippingBalance(new BigDecimal("100000.00"));
+        wallet.setRevenueBalance(new BigDecimal("450000.00"));
+
+        when(wallets.findById(SystemWallet.MAIN)).thenReturn(Optional.of(wallet));
+        when(transactions.getInspectionHeldBalance()).thenReturn(new BigDecimal("100000.00"));
+        when(transactions.getTotalHubPaid()).thenReturn(new BigDecimal("80000.00"));
+        when(transactions.getPackageRevenueBalance()).thenReturn(new BigDecimal("150000.00"));
+        when(transactions.getCreditPurchaseRevenueBalance()).thenReturn(new BigDecimal("50000.00"));
+        when(transactions.getOrderCommissionRevenueBalance()).thenReturn(new BigDecimal("200000.00"));
+        when(transactions.getInspectionRetainedRevenueBalance()).thenReturn(new BigDecimal("50000.00"));
+        when(transactions.getTotalUnfundedExpense()).thenReturn(new BigDecimal("30000.00"));
+
+        SystemWalletMapper realMapper = new SystemWalletMapper(Mappers.getMapper(SystemWalletMapper.Delegate.class));
+        when(systemWalletMapper.toResponse(any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenAnswer(inv -> realMapper.toResponse(
+                        inv.getArgument(0), inv.getArgument(1), inv.getArgument(2), inv.getArgument(3),
+                        inv.getArgument(4), inv.getArgument(5), inv.getArgument(6), inv.getArgument(7)));
+
+        var resp = service.getWallet();
+        assertEquals(0, new BigDecimal("450000.00").compareTo(resp.revenueBalance()));
+        assertEquals(0, new BigDecimal("50000.00").compareTo(resp.creditPurchaseRevenueBalance()));
+        assertEquals(0, new BigDecimal("200000.00").compareTo(resp.orderCommissionRevenueBalance()));
+        assertEquals(0, new BigDecimal("50000.00").compareTo(resp.inspectionRetainedRevenueBalance()));
+        assertEquals(0, new BigDecimal("30000.00").compareTo(resp.totalUnfundedExpense()));
+        assertEquals(0, new BigDecimal("420000.00").compareTo(resp.estimatedNetProfit()));
+    }
+
+    @Test
+    void autoSettleLalamoveShipmentIfPossibleDeductsBalanceAndSkipsWhenInsufficient() {
+        wallet.setShippingBalance(new BigDecimal("100000.00"));
+        UUID shipmentId = UUID.randomUUID();
+        UUID paymentId = UUID.randomUUID();
+        Shipment shipment = deliveredLalamoveShipment(shipmentId, UUID.randomUUID(), null, "LLM-AUTO-1", new BigDecimal("45000.00"));
+
+        when(shipmentRepository.findByIdForUpdate(shipmentId)).thenReturn(Optional.of(shipment));
+        when(transactions.existsByShipmentIdAndType(shipmentId, SystemWalletTransactionType.LALAMOVE_SETTLEMENT))
+                .thenReturn(false);
+        when(transactions.save(any(SystemWalletTransaction.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        service.autoSettleLalamoveShipmentIfPossible(shipmentId, paymentId, "LLM-PAY-20261209-AUTO");
+
+        assertEquals(0, new BigDecimal("55000.00").compareTo(wallet.getShippingBalance()));
+        ArgumentCaptor<SystemWalletTransaction> captor = ArgumentCaptor.forClass(SystemWalletTransaction.class);
+        verify(transactions).save(captor.capture());
+        assertEquals("LLM-PAY-20261209-AUTO", captor.getValue().getSettlementReference());
+        assertEquals(paymentId, captor.getValue().getLalamovePaymentId());
+
+        // Insufficient balance -> skip gracefully without throwing or changing balance
+        UUID lowBalanceShipmentId = UUID.randomUUID();
+        Shipment expensive = deliveredLalamoveShipment(lowBalanceShipmentId, UUID.randomUUID(), null, "LLM-AUTO-2", new BigDecimal("90000.00"));
+        when(shipmentRepository.findByIdForUpdate(lowBalanceShipmentId)).thenReturn(Optional.of(expensive));
+        when(transactions.existsByShipmentIdAndType(lowBalanceShipmentId, SystemWalletTransactionType.LALAMOVE_SETTLEMENT))
+                .thenReturn(false);
+
+        service.autoSettleLalamoveShipmentIfPossible(lowBalanceShipmentId, UUID.randomUUID(), "LLM-PAY-LOW");
+        assertEquals(0, new BigDecimal("55000.00").compareTo(wallet.getShippingBalance()));
     }
 
     private Shipment deliveredLalamoveShipment(UUID shipmentId, UUID orderId, UUID inspectionOrderId,

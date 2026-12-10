@@ -211,7 +211,7 @@ public class PostController {
     public ResponseEntity<PostDto> updateDraft(
             @AuthenticationPrincipal CustomUserDetails userDetails,
             @PathVariable UUID postId,
-            @RequestBody UpdateDraftRequest request) {
+            @Valid @RequestBody UpdateDraftRequest request) {
         UUID userId = currentUserProvider.resolveUserId(userDetails);
         return ResponseEntity.ok(postService.updateDraft(userId, postId, request));
     }

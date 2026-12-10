@@ -18,6 +18,9 @@ public interface PlatformFundSourceAccountRepository extends JpaRepository<Platf
             String accountNumber,
             FundSourceAccountStatus status);
 
+    Optional<PlatformFundSourceAccount> findFirstByAccountNumberOrderByCreatedAtAsc(
+            String accountNumber);
+
     Optional<PlatformFundSourceAccount> findByInternalCodeIgnoreCaseAndStatus(
             String internalCode,
             FundSourceAccountStatus status);
