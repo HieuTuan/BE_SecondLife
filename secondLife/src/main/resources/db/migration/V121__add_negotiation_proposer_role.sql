@@ -1,0 +1,2 @@
+ALTER TABLE negotiations
+    ADD COLUMN IF NOT EXISTS proposed_by_role VARCHAR(16) NOT NULL DEFAULT 'BUYER';

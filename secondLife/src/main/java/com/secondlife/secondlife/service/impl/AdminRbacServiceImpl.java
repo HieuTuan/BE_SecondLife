@@ -1,7 +1,12 @@
 package com.secondlife.secondlife.service.impl;
 
 import com.secondlife.secondlife.common.PageResponse;
-import com.secondlife.secondlife.dto.rbac.*;
+import com.secondlife.secondlife.dto.request.CreatePermissionRequest;
+import com.secondlife.secondlife.dto.request.ReplaceRolePermissionsRequest;
+import com.secondlife.secondlife.dto.request.UpdatePermissionRequest;
+import com.secondlife.secondlife.dto.response.PermissionResponse;
+import com.secondlife.secondlife.dto.response.RolePermissionAuditResponse;
+import com.secondlife.secondlife.dto.response.RolePermissionsResponse;
 import com.secondlife.secondlife.entity.Permission;
 import com.secondlife.secondlife.entity.Role;
 import com.secondlife.secondlife.entity.RolePermissionAudit;
@@ -10,34 +15,39 @@ import com.secondlife.secondlife.enums.RoleCode;
 import com.secondlife.secondlife.exception.BadRequestException;
 import com.secondlife.secondlife.exception.ConflictException;
 import com.secondlife.secondlife.exception.NotFoundException;
+import com.secondlife.secondlife.mapper.RbacMapper;
 import com.secondlife.secondlife.repository.PermissionRepository;
 import com.secondlife.secondlife.repository.RolePermissionAuditRepository;
 import com.secondlife.secondlife.repository.RoleRepository;
+import com.secondlife.secondlife.security.userdetails.UserPrincipalCache;
 import com.secondlife.secondlife.service.AdminRbacService;
 import lombok.RequiredArgsConstructor;
-import org.springframework.data.domain.Pageable;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
 import java.util.Comparator;
 import java.util.EnumSet;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.UUID;
 import java.util.TreeSet;
-import java.util.HashSet;
+import java.util.UUID;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
 public class AdminRbacServiceImpl implements AdminRbacService {
+
     private final PermissionRepository permissionRepository;
     private final RoleRepository roleRepository;
     private final RolePermissionAuditRepository auditRepository;
+    private final RbacMapper rbacMapper;
+    private final UserPrincipalCache userPrincipalCache;
 
     @Override
     @Transactional(readOnly = true)
@@ -218,6 +228,9 @@ public class AdminRbacServiceImpl implements AdminRbacService {
             }
         }
         roleRepository.saveAndFlush(role);
+        if (!current.equals(desired)) {
+            userPrincipalCache.clearAfterCommit();
+        }
         return toRoleResponse(role);
     }
 
@@ -228,8 +241,7 @@ public class AdminRbacServiceImpl implements AdminRbacService {
         Role role = roleRepository.findByCode(code.name())
                 .orElseThrow(() -> new NotFoundException("Role not found"));
         return PageResponse.from(auditRepository.findByRoleIdOrderByChangedAtDesc(role.getId(), pageable)
-                .map(entry -> new RolePermissionAuditResponse(entry.getId(), entry.getPermissionCode(),
-                        entry.getAction(), entry.getChangedBy(), entry.getChangedAt())));
+                .map(rbacMapper::toRolePermissionAuditResponse));
     }
 
     private void audit(UUID adminId, Role role, String permission, String action) {
@@ -243,15 +255,11 @@ public class AdminRbacServiceImpl implements AdminRbacService {
     }
 
     private RolePermissionsResponse toRoleResponse(Role role) {
-        Set<String> codes = role.getPermissions().stream().map(Permission::getCode)
-                .collect(Collectors.toCollection(java.util.TreeSet::new));
-        return new RolePermissionsResponse(role.getCode(), role.getName(), role.getDescription(),
-                !RoleCode.ADMIN.name().equals(role.getCode()), codes);
+        return rbacMapper.toRoleResponse(role);
     }
 
     private PermissionResponse toPermissionResponse(Permission permission) {
-        return new PermissionResponse(permission.getCode(), permission.getName(), permission.getDescription(),
-                assignableRoles(permission), systemPermission(permission.getCode()));
+        return rbacMapper.toPermissionResponse(permission, assignableRoles(permission), systemPermission(permission.getCode()));
     }
 
     private boolean systemPermission(String code) {
@@ -273,7 +281,7 @@ public class AdminRbacServiceImpl implements AdminRbacService {
         return EnumSet.complementOf(EnumSet.of(RoleCode.ADMIN)).stream()
                 .filter(role -> assignable(role, code))
                 .map(Enum::name)
-                .collect(Collectors.toCollection(java.util.TreeSet::new));
+                .collect(Collectors.toCollection(TreeSet::new));
     }
 
     private boolean assignable(RoleCode role, PermissionCode permission) {
@@ -282,17 +290,19 @@ public class AdminRbacServiceImpl implements AdminRbacService {
             case PROFILE_READ_SELF, PROFILE_UPDATE_SELF, PASSWORD_CHANGE_SELF, AI_CHAT_SELF, MEDIA_UPLOAD_SELF -> true;
             case SELLER_VERIFICATION_SUBMIT -> role == RoleCode.BUYER;
             case SELLER_VERIFICATION_READ_SELF -> role == RoleCode.BUYER || role == RoleCode.SELLER;
-            case LISTING_CREATE_SELF, LISTING_PUBLISH_SELF, CREDIT_READ_SELF, CREDIT_PURCHASE_SELF ->
+            case LISTING_CREATE_SELF, LISTING_PUBLISH_SELF, LISTING_VALUATION_SELF, CREDIT_READ_SELF, CREDIT_PURCHASE_SELF ->
                     role == RoleCode.SELLER;
             case INSPECTION_REPORT_SUBMIT, INSPECTION_ORDER_READ_SELF -> role == RoleCode.INSPECTOR;
-            case INSPECTION_ORDER_READ_ANY, INSPECTION_ORDER_ASSIGN, INSPECTION_STAFF_MANAGE ->
+            case INSPECTION_ORDER_READ_ANY, INSPECTION_ORDER_ASSIGN, INSPECTION_STAFF_MANAGE,
+                 INSPECTION_CHECKLIST_MANAGE, INSPECTION_FEE_MANAGE ->
                     role == RoleCode.INSPECTION_CENTER;
+            case INSPECTION_REQUEST_SELF -> role == RoleCode.BUYER || role == RoleCode.SELLER;
             case USER_READ_ANY, SELLER_VERIFICATION_READ_ANY, ROLE_READ,
                  STAFF_LISTING_REVIEW, STAFF_FRAUD_REVIEW, STAFF_DISPUTE_REVIEW,
                  STAFF_PAYOUT_REVIEW, STAFF_PAYOUT_HOLD, STAFF_USER_WARN,
                  STAFF_USER_TEMP_RESTRICT -> role == RoleCode.STAFF;
             case ADMIN_STAFF_MANAGE, ADMIN_RBAC_MANAGE, ADMIN_PRICING_MANAGE,
-                 ADMIN_COMMISSION_MANAGE, ADMIN_CONFIG_MANAGE, ADMIN_PERMANENT_BAN,
+                 ADMIN_COMMISSION_MANAGE, ADMIN_CONFIG_MANAGE, ADMIN_CATALOG_MANAGE, ADMIN_PERMANENT_BAN,
                  ADMIN_HIGH_VALUE_PAYOUT, USER_STATUS_UPDATE, SELLER_VERIFICATION_REVIEW,
                  POST_REVIEW, INSPECTION_CENTER_ACCOUNT_MANAGE, POST_CREATE, POST_UPDATE, POST_DELETE -> false;
         };

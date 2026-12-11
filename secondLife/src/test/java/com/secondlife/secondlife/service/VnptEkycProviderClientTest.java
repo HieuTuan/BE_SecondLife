@@ -1,19 +1,48 @@
 package com.secondlife.secondlife.service;
 
+import com.secondlife.secondlife.integration.ekyc.vnpt.VnptUploadException;
+
+import com.secondlife.secondlife.integration.ekyc.vnpt.VnptTokenService;
+
+import com.secondlife.secondlife.integration.ekyc.vnpt.VnptResponseMapper;
+
+import com.secondlife.secondlife.integration.ekyc.vnpt.VnptOcrClient;
+
+import com.secondlife.secondlife.integration.ekyc.vnpt.VnptMaskFaceClient;
+
+import com.secondlife.secondlife.integration.ekyc.vnpt.VnptHttpClient;
+
+import com.secondlife.secondlife.integration.ekyc.vnpt.VnptFileClient;
+
+import com.secondlife.secondlife.integration.ekyc.vnpt.VnptFaceLivenessClient;
+
+import com.secondlife.secondlife.integration.ekyc.vnpt.VnptFaceCompareClient;
+
+import com.secondlife.secondlife.integration.ekyc.vnpt.VnptEkycOrchestrator;
+
+import com.secondlife.secondlife.integration.ekyc.vnpt.VnptCardLivenessClient;
+
+import com.secondlife.secondlife.integration.ekyc.vnpt.VnptAuthenticationException;
+
+import com.secondlife.secondlife.integration.ekyc.vnpt.VnptApiException;
+
+import com.secondlife.secondlife.integration.ekyc.vnpt.EkycVerificationPolicy;
+
 import com.secondlife.secondlife.config.VnptEkycProperties;
-import com.secondlife.secondlife.dto.ekyc.vnpt.VnptResults;
-import com.secondlife.secondlife.dto.ekyc.EkycRequest;
+import com.secondlife.secondlife.dto.response.VnptResults;
+import com.secondlife.secondlife.dto.request.EkycRequest;
 import com.secondlife.secondlife.enums.EkycStatus;
 import com.secondlife.secondlife.enums.ReasonCode;
 import com.secondlife.secondlife.enums.VerificationType;
-import com.secondlife.secondlife.service.ekyc.impl.VnptEkycProviderClient;
-import com.secondlife.secondlife.service.ekyc.vnpt.*;
+import com.secondlife.secondlife.integration.ekyc.impl.VnptEkycProviderClient;
+import com.secondlife.secondlife.integration.ekyc.vnpt.*;
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
+import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -55,6 +84,65 @@ class VnptEkycProviderClientTest {
         ReflectionTestUtils.setField(module.tokens(), "expiresAtMillis", System.currentTimeMillis() + 10_000);
         assertEquals("second-token", module.tokens().getToken());
         module.server().verify();
+    }
+
+    @Test
+    void configuredRefreshMarginRefreshesBeforeTheOldMargin() {
+        RestTemplate rest = new RestTemplate();
+        MockRestServiceServer server = MockRestServiceServer.createServer(rest);
+        expectToken(server, "first-token");
+        expectToken(server, "second-token");
+        new ApplicationContextRunner()
+                .withBean(VnptEkycProperties.class, () -> properties())
+                .withBean("vnptRestTemplate", RestTemplate.class, () -> rest)
+                .withBean(ObjectMapper.class, () -> JsonMapper.builder().build())
+                .withBean(VnptTokenService.class)
+                .withPropertyValues("app.ekyc.provider=VNPT", "app.ekyc.vnpt.token-refresh-margin-millis=120000")
+                .run(context -> {
+                    VnptTokenService tokens = context.getBean(VnptTokenService.class);
+                    assertEquals("first-token", tokens.getToken());
+                    ReflectionTestUtils.setField(tokens, "expiresAtMillis", System.currentTimeMillis() + 90_000);
+                    assertEquals("second-token", tokens.getToken());
+                });
+        server.verify();
+    }
+
+    @Test
+    void configuredFileLimitRejectsAnOtherwiseValidJpeg() {
+        new ApplicationContextRunner()
+                .withBean(VnptHttpClient.class, () -> mock(VnptHttpClient.class))
+                .withBean(VnptFileClient.class)
+                .withPropertyValues("app.ekyc.provider=VNPT", "app.ekyc.vnpt.max-image-bytes=4")
+                .run(context -> {
+                    byte[] oversized = {(byte) 0xff, (byte) 0xd8, (byte) 0xff, 0x00, 0x00};
+                    assertThrows(com.secondlife.secondlife.exception.BadRequestException.class,
+                            () -> context.getBean(VnptFileClient.class).validateImage(oversized));
+                    assertDoesNotThrow(() -> context.getBean(VnptFileClient.class).validateImage(JPEG));
+                });
+    }
+
+    @Test
+    void configuredDownloadLimitRequestsImageResubmission() {
+        RestTemplate rest = new RestTemplate();
+        MockRestServiceServer server = MockRestServiceServer.createServer(rest);
+        server.expect(requestTo("https://res.cloudinary.com/test-cloud/image/upload/front.jpg"))
+                .andRespond(withSuccess(new byte[5], MediaType.IMAGE_JPEG));
+        new ApplicationContextRunner()
+                .withBean(VnptEkycOrchestrator.class, () -> mock(VnptEkycOrchestrator.class))
+                .withBean("vnptRestTemplate", RestTemplate.class, () -> rest)
+                .withBean(VnptEkycProviderClient.class)
+                .withPropertyValues("app.ekyc.provider=VNPT", "app.cloudinary.cloud-name=test-cloud",
+                        "app.ekyc.vnpt.max-image-bytes=4")
+                .run(context -> {
+                    var result = context.getBean(VnptEkycProviderClient.class).verify(new EkycRequest(
+                            VerificationType.CITIZEN_ID, "001",
+                            "https://res.cloudinary.com/test-cloud/image/upload/front.jpg",
+                            "https://res.cloudinary.com/test-cloud/image/upload/back.jpg",
+                            "https://res.cloudinary.com/test-cloud/image/upload/selfie.jpg", "session", "request-token"));
+                    assertEquals(EkycStatus.UNCERTAIN, result.status());
+                    assertEquals(ReasonCode.IMAGE_NOT_ACCESSIBLE, result.reasonCode());
+                });
+        server.verify();
     }
 
     @Test
@@ -237,7 +325,7 @@ class VnptEkycProviderClientTest {
                 anyString(), anyString(), eq(-1)))
                 .thenReturn(new VnptResults.Verification(UUID.randomUUID(), true, "PASSED",
                         ocr, null, null, null, compare));
-        VnptEkycProviderClient adapter = new VnptEkycProviderClient(orchestrator, rest, "test-cloud");
+        VnptEkycProviderClient adapter = new VnptEkycProviderClient(orchestrator, rest, "test-cloud", 10_485_760L);
         EkycRequest request = new EkycRequest(VerificationType.CITIZEN_ID, "001",
                 "https://res.cloudinary.com/test-cloud/image/upload/front.jpg",
                 "https://res.cloudinary.com/test-cloud/image/upload/back.jpg",
@@ -256,7 +344,7 @@ class VnptEkycProviderClientTest {
     @Test
     void sellerAdapterRequestsResubmissionWhenVnptContextIsMissing() {
         VnptEkycProviderClient adapter = new VnptEkycProviderClient(
-                mock(VnptEkycOrchestrator.class), new RestTemplate(), "test-cloud");
+                mock(VnptEkycOrchestrator.class), new RestTemplate(), "test-cloud", 10_485_760L);
         var result = adapter.verify(new EkycRequest(VerificationType.CITIZEN_ID, "001",
                 "https://res.cloudinary.com/test-cloud/image/upload/front.jpg",
                 "https://res.cloudinary.com/test-cloud/image/upload/back.jpg",
@@ -290,7 +378,7 @@ class VnptEkycProviderClientTest {
         VnptEkycOrchestrator orchestrator = mock(VnptEkycOrchestrator.class);
         when(orchestrator.verify(any(), any(), any(), anyString(), anyString(), anyInt()))
                 .thenThrow(new VnptApiException("rejected", 400, "/ai/v1/web/ocr/id", "ZUUL_GATEWAY_REJECTED"));
-        VnptEkycProviderClient adapter = new VnptEkycProviderClient(orchestrator, rest, "test-cloud");
+        VnptEkycProviderClient adapter = new VnptEkycProviderClient(orchestrator, rest, "test-cloud", 10_485_760L);
         EkycRequest request = new EkycRequest(VerificationType.CITIZEN_ID, "001",
                 "https://res.cloudinary.com/test-cloud/image/upload/front.jpg",
                 "https://res.cloudinary.com/test-cloud/image/upload/back.jpg",
@@ -315,7 +403,7 @@ class VnptEkycProviderClientTest {
         VnptEkycOrchestrator orchestrator = mock(VnptEkycOrchestrator.class);
         when(orchestrator.verify(any(), any(), any(), argThat(s -> s != null && s.startsWith("ANDROID_Web_1.0_Device_1.0.0_WEBSDK123_")), anyString(), anyInt()))
                 .thenThrow(new VnptApiException("rejected", 400, "/ai/v1/web/ocr/id", "ZUUL_GATEWAY_REJECTED"));
-        VnptEkycProviderClient adapter = new VnptEkycProviderClient(orchestrator, rest, "test-cloud");
+        VnptEkycProviderClient adapter = new VnptEkycProviderClient(orchestrator, rest, "test-cloud", 10_485_760L);
         EkycRequest request = new EkycRequest(VerificationType.CITIZEN_ID, "001",
                 "https://res.cloudinary.com/test-cloud/image/upload/front.jpg",
                 "https://res.cloudinary.com/test-cloud/image/upload/back.jpg",
@@ -324,6 +412,192 @@ class VnptEkycProviderClientTest {
 
         var result = adapter.verify(request);
         assertEquals(ReasonCode.PROVIDER_REQUEST_REJECTED, result.reasonCode());
+        server.verify();
+    }
+
+    @Test
+    void http400NoFaceAndInvalidDocumentErrorsRequestUserResubmission() {
+        RestTemplate rest = new RestTemplate();
+        MockRestServiceServer server = MockRestServiceServer.createServer(rest);
+        for (int attempt = 0; attempt < 2; attempt++) {
+            for (String name : new String[]{"front", "back", "selfie"}) {
+                server.expect(requestTo("https://res.cloudinary.com/test-cloud/image/upload/" + name + ".jpg"))
+                        .andRespond(withSuccess(JPEG, MediaType.IMAGE_JPEG));
+            }
+        }
+        VnptEkycOrchestrator orchestrator = mock(VnptEkycOrchestrator.class);
+        when(orchestrator.verify(any(), any(), any(), anyString(), anyString(), anyInt()))
+                .thenThrow(new VnptCompareException(new VnptApiException("Bad request", 400,
+                        "/ai/v1/web/face/compare", "IDG-00010003", "Không tìm thấy khuôn mặt")))
+                .thenThrow(new VnptOcrException(new VnptApiException("Bad request", 400,
+                        "/ai/v1/web/ocr/id", "IDG-00010445", "Loại giấy tờ không hợp lệ")));
+        VnptEkycProviderClient adapter = new VnptEkycProviderClient(orchestrator, rest, "test-cloud", 10_485_760L);
+        EkycRequest request = new EkycRequest(VerificationType.CITIZEN_ID, "001",
+                "https://res.cloudinary.com/test-cloud/image/upload/front.jpg",
+                "https://res.cloudinary.com/test-cloud/image/upload/back.jpg",
+                "https://res.cloudinary.com/test-cloud/image/upload/selfie.jpg",
+                "ANDROID_Web_1.0_Device_1.0.0_web_123", "req-token");
+
+        var noFace = adapter.verify(request);
+        assertEquals(EkycStatus.UNCERTAIN, noFace.status());
+        assertEquals(ReasonCode.SELFIE_QUALITY_LOW, noFace.reasonCode());
+        assertTrue(noFace.reasonCode().isUserFixable());
+        assertTrue(noFace.userMessage().contains("IDG-00010003"));
+
+        var invalidDoc = adapter.verify(request);
+        assertEquals(EkycStatus.UNCERTAIN, invalidDoc.status());
+        assertEquals(ReasonCode.DOCUMENT_NOT_FULLY_VISIBLE, invalidDoc.reasonCode());
+        assertTrue(invalidDoc.reasonCode().isUserFixable());
+        assertTrue(invalidDoc.userMessage().contains("IDG-00010445"));
+        assertTrue(invalidDoc.userMessage().contains("Loại giấy tờ không hợp lệ"));
+
+        server.verify();
+    }
+
+    @Test
+    void http400MessageIdgCodeIsExtractedFromErrorBody() {
+        Module module = module();
+        expectToken(module.server(), "cached-token");
+        module.server().expect(requestTo(BASE + "/ai/v1/web/face/compare"))
+                .andRespond(withStatus(HttpStatus.BAD_REQUEST)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .body("{\"message\":\"IDG-00010003\",\"statusCode\":400,\"errors\":[\"Không tìm thấy khuôn mặt\"]}"));
+
+        VnptApiException error = assertThrows(VnptApiException.class,
+                () -> module.http().postJson("/ai/v1/web/face/compare", Map.of()));
+        assertEquals(400, error.getUpstreamStatus());
+        assertEquals("IDG-00010003", error.getProviderCode());
+        assertEquals("Không tìm thấy khuôn mặt", error.getProviderDetail());
+        module.server().verify();
+    }
+
+    @Test
+    void unmappedProvider400PreservesSanitizedEndpointAndDetailInProviderError() {
+        RestTemplate rest = new RestTemplate();
+        MockRestServiceServer server = MockRestServiceServer.createServer(rest);
+        for (String url : new String[]{
+                "https://res.cloudinary.com/test-cloud/image/upload/front.jpg",
+                "https://res.cloudinary.com/test-cloud/image/upload/back.jpg",
+                "https://res.cloudinary.com/test-cloud/image/upload/selfie.jpg"
+        }) {
+            server.expect(requestTo(url)).andRespond(withSuccess(JPEG, MediaType.IMAGE_JPEG));
+        }
+
+        ObjectMapper mapper = JsonMapper.builder().build();
+        VnptEkycProperties props = properties();
+        RestTemplate vnptRest = new RestTemplate();
+        MockRestServiceServer vnptServer = MockRestServiceServer.createServer(vnptRest);
+        VnptTokenService tokens = new VnptTokenService(props, vnptRest, mapper, 45_000L);
+        VnptHttpClient http = new VnptHttpClient(props, tokens, vnptRest, mapper);
+        VnptFileClient files = new VnptFileClient(http, 10_485_760L);
+        VnptEkycOrchestrator orchestrator = new VnptEkycOrchestrator(tokens, files,
+                new VnptOcrClient(http), new VnptCardLivenessClient(http),
+                new VnptFaceLivenessClient(http), new VnptMaskFaceClient(http),
+                new VnptFaceCompareClient(http), new EkycVerificationPolicy());
+        VnptEkycProviderClient adapter = new VnptEkycProviderClient(
+                orchestrator, rest, "test-cloud", 10_485_760L);
+
+        expectToken(vnptServer, "cached-token");
+        vnptServer.expect(requestTo(BASE + "/file-service/v1/addFile"))
+                .andRespond(withStatus(HttpStatus.BAD_REQUEST)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .body("{\"message\":\"BAD_UPLOAD\",\"errors\":[\"Dung lượng hoặc định dạng ảnh chưa hỗ trợ\"]}"));
+
+        var result = adapter.verify(new EkycRequest(
+                VerificationType.CITIZEN_ID, "001",
+                "https://res.cloudinary.com/test-cloud/image/upload/front.jpg",
+                "https://res.cloudinary.com/test-cloud/image/upload/back.jpg",
+                "https://res.cloudinary.com/test-cloud/image/upload/selfie.jpg",
+                "session", "request-identifier"));
+
+        assertEquals(EkycStatus.PROVIDER_ERROR, result.status());
+        assertEquals(ReasonCode.PROVIDER_REQUEST_REJECTED, result.reasonCode());
+        assertTrue(result.userMessage().contains("HTTP 400"));
+        assertTrue(result.userMessage().contains("BAD_UPLOAD"));
+        assertTrue(result.userMessage().contains("Dung lượng hoặc định dạng ảnh chưa hỗ trợ"));
+        server.verify();
+        vnptServer.verify();
+    }
+
+    @Test
+    void confirmedIdentityMismatchExplainsInputVsOcrDifferenceWithoutFullPii() throws Exception {
+        RestTemplate rest = new RestTemplate();
+        MockRestServiceServer server = MockRestServiceServer.createServer(rest);
+        for (String name : new String[]{"front", "back", "selfie"}) {
+            server.expect(requestTo("https://res.cloudinary.com/test-cloud/image/upload/" + name + ".jpg"))
+                    .andRespond(withSuccess(JPEG, MediaType.IMAGE_JPEG));
+        }
+        VnptEkycOrchestrator orchestrator = mock(VnptEkycOrchestrator.class);
+        ObjectMapper mapper = JsonMapper.builder().build();
+        var ocr = VnptResponseMapper.envelope(mapper.readTree(
+                "{\"message\":\"IDG-00000000\",\"object\":{\"id\":\"037094016689\",\"name\":\"Example User\",\"type_id\":5}}"),
+                "ocr", VnptResponseMapper::ocr);
+        var compare = VnptResponseMapper.envelope(mapper.readTree(compare("MATCH", 96)),
+                "compare", VnptResponseMapper::compare);
+        when(orchestrator.verify(any(byte[].class), any(byte[].class), any(byte[].class),
+                anyString(), anyString(), eq(-1)))
+                .thenReturn(new VnptResults.Verification(UUID.randomUUID(), true, "PASSED",
+                        ocr, null, null, null, compare));
+
+        VnptEkycProviderClient adapter = new VnptEkycProviderClient(orchestrator, rest, "test-cloud", 10_485_760L);
+        var result = adapter.verify(new EkycRequest(
+                VerificationType.CITIZEN_ID, "037094016680",
+                "https://res.cloudinary.com/test-cloud/image/upload/front.jpg",
+                "https://res.cloudinary.com/test-cloud/image/upload/back.jpg",
+                "https://res.cloudinary.com/test-cloud/image/upload/selfie.jpg",
+                "IOS_model_os_device_sdk_id_time", "request-identifier"));
+
+        assertEquals(EkycStatus.FAILED, result.status());
+        assertEquals(ReasonCode.CONFIRMED_IDENTITY_MISMATCH, result.reasonCode());
+        assertTrue(result.userMessage().contains("6680"));
+        assertTrue(result.userMessage().contains("6689"));
+        assertFalse(result.userMessage().contains("037094016680"));
+        server.verify();
+    }
+
+    @Test
+    void cornerCroppedWarningRequestsResubmissionAndFaceMaskTakesPriority() throws Exception {
+        RestTemplate rest = new RestTemplate();
+        MockRestServiceServer server = MockRestServiceServer.createServer(rest);
+        for (int i = 0; i < 2; i++) {
+            for (String name : new String[]{"front", "back", "selfie"}) {
+                server.expect(requestTo("https://res.cloudinary.com/test-cloud/image/upload/" + name + ".jpg"))
+                        .andRespond(withSuccess(JPEG, MediaType.IMAGE_JPEG));
+            }
+        }
+        VnptEkycOrchestrator orchestrator = mock(VnptEkycOrchestrator.class);
+        ObjectMapper mapper = JsonMapper.builder().build();
+        var croppedOcr = VnptResponseMapper.envelope(mapper.readTree(
+                "{\"message\":\"IDG-00000000\",\"object\":{\"id\":\"001\",\"type_id\":5,\"general_warning\":[\"anh_dau_vao_mat_goc\"]}}"),
+                "ocr", VnptResponseMapper::ocr);
+        var compare = VnptResponseMapper.envelope(mapper.readTree(compare("MATCH", 81)),
+                "compare", VnptResponseMapper::compare);
+        when(orchestrator.verify(any(byte[].class), any(byte[].class), any(byte[].class),
+                anyString(), anyString(), eq(-1)))
+                .thenReturn(new VnptResults.Verification(UUID.randomUUID(), true, "PASSED",
+                        croppedOcr, null, null, null, compare))
+                .thenReturn(new VnptResults.Verification(UUID.randomUUID(), false, "FACE_MASKED",
+                        croppedOcr, null, null, null, compare));
+
+        VnptEkycProviderClient adapter = new VnptEkycProviderClient(orchestrator, rest, "test-cloud", 10_485_760L);
+        EkycRequest request = new EkycRequest(
+                VerificationType.CITIZEN_ID, "001",
+                "https://res.cloudinary.com/test-cloud/image/upload/front.jpg",
+                "https://res.cloudinary.com/test-cloud/image/upload/back.jpg",
+                "https://res.cloudinary.com/test-cloud/image/upload/selfie.jpg",
+                "IOS_model_os_device_sdk_id_time", "request-identifier");
+
+        var cropped = adapter.verify(request);
+        assertEquals(EkycStatus.UNCERTAIN, cropped.status());
+        assertEquals(ReasonCode.DOCUMENT_NOT_FULLY_VISIBLE, cropped.reasonCode());
+        assertTrue(cropped.reasonCode().isUserFixable());
+        assertTrue(cropped.userMessage().contains("mất góc"));
+
+        var masked = adapter.verify(request);
+        assertEquals(EkycStatus.UNCERTAIN, masked.status());
+        assertEquals(ReasonCode.SELFIE_QUALITY_LOW, masked.reasonCode());
+        assertTrue(masked.reasonCode().isUserFixable());
+        assertTrue(masked.userMessage().contains("che khuất"));
         server.verify();
     }
 
@@ -376,16 +650,20 @@ class VnptEkycProviderClientTest {
         RestTemplate rest = new RestTemplate();
         MockRestServiceServer server = MockRestServiceServer.createServer(rest);
         ObjectMapper mapper = JsonMapper.builder().build();
-        VnptEkycProperties props = new VnptEkycProperties(BASE, "dummy-client-id",
-                "dummy-client-secret", "dummy-token-id", "dummy-token-key", "TEST1", 1000);
-        VnptTokenService tokens = new VnptTokenService(props, rest, mapper);
+        VnptEkycProperties props = properties();
+        VnptTokenService tokens = new VnptTokenService(props, rest, mapper, 45_000L);
         VnptHttpClient http = new VnptHttpClient(props, tokens, rest, mapper);
-        VnptFileClient files = new VnptFileClient(http);
+        VnptFileClient files = new VnptFileClient(http, 10_485_760L);
         VnptEkycOrchestrator orchestrator = new VnptEkycOrchestrator(tokens, files,
                 new VnptOcrClient(http), new VnptCardLivenessClient(http),
                 new VnptFaceLivenessClient(http), new VnptMaskFaceClient(http),
                 new VnptFaceCompareClient(http), new EkycVerificationPolicy());
         return new Module(server, tokens, http, files, orchestrator);
+    }
+
+    private VnptEkycProperties properties() {
+        return new VnptEkycProperties(BASE, "dummy-client-id", "dummy-client-secret",
+                "dummy-token-id", "dummy-token-key", "TEST1", 1000);
     }
 
     private record Module(MockRestServiceServer server, VnptTokenService tokens,

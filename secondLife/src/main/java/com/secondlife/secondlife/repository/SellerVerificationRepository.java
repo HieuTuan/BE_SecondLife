@@ -26,6 +26,12 @@ public interface SellerVerificationRepository extends JpaRepository<SellerVerifi
 
     Optional<SellerVerification> findTopByUserIdOrderBySubmittedAtDesc(UUID userId);
 
+    List<SellerVerification> findAllByUserIdOrderBySubmittedAtDesc(UUID userId);
+
+    Optional<SellerVerification> findTopByUserIdAndStatusOrderBySubmittedAtDesc(UUID userId, SellerVerificationStatus status);
+
+    List<SellerVerification> findByUserIdAndStatusOrderBySubmittedAtDesc(UUID userId, SellerVerificationStatus status);
+
     boolean existsByUserIdAndStatus(UUID userId, SellerVerificationStatus status);
 
     boolean existsByUserIdAndStatusIn(UUID userId, Collection<SellerVerificationStatus> statuses);
@@ -37,6 +43,16 @@ public interface SellerVerificationRepository extends JpaRepository<SellerVerifi
     List<SellerVerification> findByDocumentNumberHash(String documentNumberHash);
 
     long countByUserIdAndEkycStatus(UUID userId, EkycStatus ekycStatus);
+
+    @Query("SELECT sv.submittedAt FROM SellerVerification sv " +
+           "WHERE sv.user.id = :userId " +
+           "AND sv.status = :status " +
+           "AND sv.submittedAt >= :since " +
+           "ORDER BY sv.submittedAt DESC")
+    List<Instant> findRecentSubmittedAtByUserIdAndStatusSince(
+            @Param("userId") UUID userId,
+            @Param("status") SellerVerificationStatus status,
+            @Param("since") Instant since);
 
     @Query(value = "SELECT sv FROM SellerVerification sv " +
            "JOIN FETCH sv.user u " +

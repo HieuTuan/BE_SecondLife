@@ -1,7 +1,6 @@
 package com.secondlife.secondlife.controller;
 
 import com.secondlife.secondlife.common.PageResponse;
-import com.secondlife.secondlife.controller.admin.AdminSellerVerificationController;
 import com.secondlife.secondlife.dto.request.SellerVerificationReviewRequest;
 import com.secondlife.secondlife.dto.response.AdminSellerVerificationDetailResponse;
 import com.secondlife.secondlife.dto.response.SellerVerificationResponse;
@@ -108,7 +107,7 @@ class AdminSellerVerificationControllerTest {
         when(sellerVerificationService.getAdminVerifications(any(), any(), any(), any(), any()))
                 .thenReturn(pageResponse);
 
-        mockMvc.perform(get("/api/admin/seller-verifications?status=NEEDS_REVIEW"))
+        mockMvc.perform(get("/api/v1/admin/seller-verifications?status=NEEDS_REVIEW"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.success").value(true))
                 .andExpect(jsonPath("$.data.items[0].documentNumber").value("********9988"))
@@ -136,7 +135,7 @@ class AdminSellerVerificationControllerTest {
         when(sellerVerificationService.getAdminVerificationById(verificationId))
                 .thenReturn(detailResponse);
 
-        mockMvc.perform(get("/api/admin/seller-verifications/" + verificationId))
+        mockMvc.perform(get("/api/v1/admin/seller-verifications/" + verificationId))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.success").value(true))
                 .andExpect(jsonPath("$.data.documentNumberMasked").value("********1122"))
@@ -146,7 +145,7 @@ class AdminSellerVerificationControllerTest {
 
     @Test
     void approveSellerVerification_WhenNeedsReview_ShouldReturn200() throws Exception {
-        when(currentUserProvider.resolveAdminId(any())).thenReturn(adminId);
+        when(currentUserProvider.resolveUserId(any())).thenReturn(adminId);
 
         SellerVerificationResponse response = new SellerVerificationResponse(
                 verificationId, UUID.randomUUID(), "seller@example.com", "Jane Doe",
@@ -160,7 +159,7 @@ class AdminSellerVerificationControllerTest {
         when(sellerVerificationService.approveVerification(adminId, verificationId))
                 .thenReturn(response);
 
-        mockMvc.perform(post("/api/admin/seller-verifications/" + verificationId + "/approve"))
+        mockMvc.perform(post("/api/v1/admin/seller-verifications/" + verificationId + "/approve"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.success").value(true))
                 .andExpect(jsonPath("$.data.status").value("APPROVED"))
@@ -169,19 +168,19 @@ class AdminSellerVerificationControllerTest {
 
     @Test
     void approveSellerVerification_WhenNotNeedsReview_ShouldReturn409Conflict() throws Exception {
-        when(currentUserProvider.resolveAdminId(any())).thenReturn(adminId);
+        when(currentUserProvider.resolveUserId(any())).thenReturn(adminId);
 
         when(sellerVerificationService.approveVerification(adminId, verificationId))
                 .thenThrow(new ConflictException("Chỉ hồ sơ ở trạng thái NEEDS_REVIEW mới có thể phê duyệt"));
 
-        mockMvc.perform(post("/api/admin/seller-verifications/" + verificationId + "/approve"))
+        mockMvc.perform(post("/api/v1/admin/seller-verifications/" + verificationId + "/approve"))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.success").value(false));
     }
 
     @Test
     void rejectSellerVerification_WhenNeedsReview_ShouldReturn200() throws Exception {
-        when(currentUserProvider.resolveAdminId(any())).thenReturn(adminId);
+        when(currentUserProvider.resolveUserId(any())).thenReturn(adminId);
 
         SellerVerificationResponse response = new SellerVerificationResponse(
                 verificationId, UUID.randomUUID(), "seller@example.com", "Jane Doe",
@@ -201,7 +200,7 @@ class AdminSellerVerificationControllerTest {
                 }
                 """;
 
-        mockMvc.perform(post("/api/admin/seller-verifications/" + verificationId + "/reject")
+        mockMvc.perform(post("/api/v1/admin/seller-verifications/" + verificationId + "/reject")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(jsonBody))
                 .andExpect(status().isOk())
@@ -212,7 +211,7 @@ class AdminSellerVerificationControllerTest {
 
     @Test
     void rejectSellerVerification_WhenNotNeedsReview_ShouldReturn409Conflict() throws Exception {
-        when(currentUserProvider.resolveAdminId(any())).thenReturn(adminId);
+        when(currentUserProvider.resolveUserId(any())).thenReturn(adminId);
 
         when(sellerVerificationService.rejectVerification(eq(adminId), eq(verificationId), any(SellerVerificationReviewRequest.class)))
                 .thenThrow(new ConflictException("Chỉ hồ sơ ở trạng thái NEEDS_REVIEW mới có thể từ chối"));
@@ -223,7 +222,7 @@ class AdminSellerVerificationControllerTest {
                 }
                 """;
 
-        mockMvc.perform(post("/api/admin/seller-verifications/" + verificationId + "/reject")
+        mockMvc.perform(post("/api/v1/admin/seller-verifications/" + verificationId + "/reject")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(jsonBody))
                 .andExpect(status().isConflict())

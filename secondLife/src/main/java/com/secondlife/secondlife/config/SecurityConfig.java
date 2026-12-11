@@ -1,12 +1,16 @@
 package com.secondlife.secondlife.config;
 
-import com.secondlife.secondlife.security.jwt.JwtAccessDeniedHandler;
-import com.secondlife.secondlife.security.jwt.JwtAuthenticationEntryPoint;
+import com.secondlife.secondlife.security.handler.RestAccessDeniedHandler;
+import com.secondlife.secondlife.security.handler.RestAuthenticationEntryPoint;
 import com.secondlife.secondlife.security.jwt.JwtAuthenticationFilter;
+import com.secondlife.secondlife.security.filter.InspectionSealRateLimitingFilter;
+import com.secondlife.secondlife.security.filter.PolicyConsentEnforcementFilter;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpMethod;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.authorization.AuthorityAuthorizationManager;
 import org.springframework.security.authorization.AuthorizationManagers;
@@ -33,8 +37,10 @@ import java.util.List;
 public class SecurityConfig {
 
     private final JwtAuthenticationFilter jwtAuthenticationFilter;
-    private final JwtAuthenticationEntryPoint authenticationEntryPoint;
-    private final JwtAccessDeniedHandler accessDeniedHandler;
+    private final InspectionSealRateLimitingFilter sealRateLimitingFilter;
+    private final ObjectProvider<PolicyConsentEnforcementFilter> policyConsentEnforcementFilterProvider;
+    private final RestAuthenticationEntryPoint authenticationEntryPoint;
+    private final RestAccessDeniedHandler accessDeniedHandler;
     private final CorsProperties corsProperties;
 
     @Bean
@@ -57,21 +63,48 @@ public class SecurityConfig {
                                 "/webjars/**"
                         ).permitAll()
                         .requestMatchers("/api/auth/change-password").authenticated()
-                        .requestMatchers("/api/payment-callbacks/mock").permitAll()
                         // Public auth endpoints
                         .requestMatchers("/api/auth/**").permitAll()
-                        .requestMatchers("/api/health").permitAll()
+                        .requestMatchers("/api/v1/health").permitAll()
+                        .requestMatchers("/ws/**").permitAll()
+                        .requestMatchers("/api/v1/webhooks/sepay").permitAll()
+                        .requestMatchers(HttpMethod.POST,"/api/v1/shipping/lalamove/callback").permitAll()
+                        .requestMatchers(HttpMethod.GET,
+                                "/api/v1/policies/current",
+                                "/api/v1/policies/versions",
+                                "/api/v1/policies/versions/*",
+                                "/api/v1/posts",
+                                "/api/v1/posts/*",
+                                "/api/v1/sellers/*/reputation",
+                                "/api/v1/categories",
+                                "/api/v1/categories/**",
+                                "/api/v1/items",
+                                "/api/v1/items/**"
+                        ).permitAll()
+                        .requestMatchers("/api/v1/inspection/quote").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/api/v1/inspection/seal/*", "/api/v1/inspections/seal/*").permitAll()
+                        .requestMatchers("/api/v1/wallets/withdrawals/mobile-upload/**").permitAll()
                         .requestMatchers("/error").permitAll()
                         // Administrative role assignment is also guarded at the filter boundary.
-                        .requestMatchers("/api/admin/permissions", "/api/admin/permissions/**",
-                                "/api/admin/roles", "/api/admin/roles/**",
+                        .requestMatchers("/api/v1/admin/permissions", "/api/v1/admin/permissions/**",
+                                "/api/v1/admin/roles", "/api/v1/admin/roles/**",
                                 "/api/v1/admin/users/*/roles", "/api/v1/admin/users/*/role-changes")
                         .access(AuthorizationManagers.allOf(
                                 AuthorityAuthorizationManager.hasRole("ADMIN"),
                                 AuthorityAuthorizationManager.hasAuthority("ADMIN_RBAC_MANAGE")))
+                        .requestMatchers("/api/v1/admin/policies", "/api/v1/admin/policies/**")
+                        .access(AuthorizationManagers.allOf(
+                                AuthorityAuthorizationManager.hasRole("ADMIN"),
+                                AuthorityAuthorizationManager.hasAuthority("ADMIN_CONFIG_MANAGE")))
                         .anyRequest().authenticated()
                 )
-                .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class);
+                .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class)
+                .addFilterBefore(sealRateLimitingFilter, JwtAuthenticationFilter.class);
+
+        PolicyConsentEnforcementFilter policyFilter = policyConsentEnforcementFilterProvider.getIfAvailable();
+        if (policyFilter != null) {
+            http.addFilterAfter(policyFilter, JwtAuthenticationFilter.class);
+        }
 
         return http.build();
     }
@@ -84,11 +117,21 @@ public class SecurityConfig {
                 .filter(s -> !s.isEmpty())
                 .toList();
 
-        configuration.setAllowedOrigins(origins);
-        configuration.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
-        configuration.setAllowedHeaders(List.of("Authorization", "Content-Type", "X-Requested-With", "Accept", "Origin"));
-        configuration.setAllowCredentials(true);
-        configuration.setMaxAge(3600L);
+        configuration.setAllowedOriginPatterns(origins);
+        configuration.setAllowedMethods(Arrays.stream(corsProperties.allowedMethods().split(","))
+                .map(String::trim).filter(s -> !s.isEmpty()).toList());
+        List<String> rawHeaders = Arrays.stream(corsProperties.allowedHeaders().split(","))
+                .map(String::trim).filter(s -> !s.isEmpty()).toList();
+        List<String> effectiveHeaders = new java.util.ArrayList<>(rawHeaders);
+        if (!effectiveHeaders.contains("*")) {
+            effectiveHeaders.add("*");
+        }
+        if (!effectiveHeaders.contains("ngrok-skip-browser-warning")) {
+            effectiveHeaders.add("ngrok-skip-browser-warning");
+        }
+        configuration.setAllowedHeaders(effectiveHeaders);
+        configuration.setAllowCredentials(corsProperties.allowCredentials());
+        configuration.setMaxAge(corsProperties.maxAgeSeconds());
 
         UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
         source.registerCorsConfiguration("/**", configuration);

@@ -15,6 +15,7 @@ import com.secondlife.secondlife.exception.BadRequestException;
 import com.secondlife.secondlife.mapper.UserMapper;
 import com.secondlife.secondlife.repository.RoleRepository;
 import com.secondlife.secondlife.repository.UserRepository;
+import com.secondlife.secondlife.security.userdetails.UserPrincipalCache;
 import com.secondlife.secondlife.service.NotificationService;
 import com.secondlife.secondlife.service.impl.UserServiceImpl;
 import org.junit.jupiter.api.BeforeEach;
@@ -22,6 +23,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
+import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.security.crypto.password.PasswordEncoder;
 
@@ -54,6 +56,12 @@ class UserServiceTest {
     @Mock
     private NotificationService notificationService;
 
+    @Mock
+    private SellerReputationService sellerReputationService;
+
+    @Mock
+    private UserPrincipalCache userPrincipalCache;
+
     @InjectMocks
     private UserServiceImpl userService;
 
@@ -83,16 +91,18 @@ class UserServiceTest {
 
     @Test
     void updateProfile_WhenValid_ShouldUpdateAndReturn() {
-        UpdateProfileRequest request = new UpdateProfileRequest("New Name", "0987654321", "http://avatar.jpg");
+        UpdateProfileRequest request = new UpdateProfileRequest("New Name", "0987654321", "http://avatar.jpg", null, null, null, null, null, null);
 
-        when(userRepository.findByIdWithAuthorities(userId)).thenReturn(Optional.of(user));
+        when(userRepository.findByIdWithProfileDetails(userId)).thenReturn(Optional.of(user));
         when(userRepository.save(any(User.class))).thenReturn(user);
 
         UserProfileResponse expected = new UserProfileResponse(
                 userId, user.getEmail(), "New Name", "0987654321", "http://avatar.jpg",
-                AccountStatus.ACTIVE, false, null, null, null, null, null
+                AccountStatus.ACTIVE, false, null, null, null, null, null,
+                null, null, null, null, null, null,
+                null, null, null, null, null, null
         );
-        when(userMapper.toProfileResponse(user)).thenReturn(expected);
+        when(userMapper.toProfileResponse(user, null)).thenReturn(expected);
 
         UserProfileResponse result = userService.updateProfile(userId, request);
 
@@ -200,6 +210,7 @@ class UserServiceTest {
     void updateAdminUserStatus_WhenValid_ShouldUpdateStatusAndSendNotification() {
         UUID targetUserId = UUID.randomUUID();
         User targetUser = new User("target@example.com", "pass", AccountStatus.ACTIVE);
+        targetUser.setId(targetUserId);
         AdminStatusUpdateRequest request = new AdminStatusUpdateRequest(AccountStatus.LOCKED);
 
         when(roleRepository.findByCodeForUpdate("ADMIN")).thenReturn(Optional.of(new Role("ADMIN", "Admin", null)));
@@ -211,6 +222,7 @@ class UserServiceTest {
         assertEquals(AccountStatus.LOCKED, targetUser.getAccountStatus());
         verify(userRepository).save(targetUser);
         verify(tokenService).revokeAllUserRefreshTokens(targetUserId);
+        verify(userPrincipalCache).evictAfterCommit(targetUserId);
         verify(notificationService).sendAccountStatusChanged(targetUser, AccountStatus.LOCKED);
     }
 }

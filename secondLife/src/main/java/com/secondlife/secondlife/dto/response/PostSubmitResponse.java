@@ -1,17 +1,22 @@
 package com.secondlife.secondlife.dto.response;
 
-import lombok.AllArgsConstructor;
-import lombok.Data;
-
 import java.math.BigDecimal;
+import java.util.UUID;
 
-@Data
-@AllArgsConstructor
-public class PostSubmitResponse {
-    private String status; // ACTIVE hoặc PENDING_INSPECTION
-    private boolean inspectionRequired;
-    private BigDecimal inspectionFee;  // null nếu không cần kiểm định
-    private BigDecimal shippingFee;    // null nếu không cần kiểm định
-    private String message;
-    private BigDecimal creditShortfall; // Số tiền còn thiếu nếu không đủ credit (null nếu đủ)
+public record PostSubmitResponse(
+    String status, // ACTIVE, PENDING_INSPECTION hoặc REJECTED
+    boolean inspectionRequired,
+    BigDecimal inspectionFee,  // null nếu không cần kiểm định
+    BigDecimal shippingFee,    // null nếu không cần kiểm định
+    String message,
+    BigDecimal creditShortfall, // Legacy response field; always null in the listing-credit flow.
+    UUID inspectionOrderId,
+    BigDecimal inspectionThreshold,
+    Long inspectionPolicyVersion,
+    String nextAction
+) {
+    public PostSubmitResponse(String status, boolean inspectionRequired, BigDecimal inspectionFee,
+            BigDecimal shippingFee, String message, BigDecimal creditShortfall) {
+        this(status, inspectionRequired, inspectionFee, shippingFee, message, creditShortfall, null, null, null, null);
+    }
 }

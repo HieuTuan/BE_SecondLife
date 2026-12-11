@@ -1,6 +1,9 @@
 package com.secondlife.secondlife.dto.response;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.secondlife.secondlife.enums.AccountStatus;
+import com.secondlife.secondlife.enums.Gender;
+import io.swagger.v3.oas.annotations.media.Schema;
 
 import java.time.Instant;
 import java.util.Set;
@@ -18,5 +21,20 @@ public record UserProfileResponse(
     Set<String> permissions,
     Instant createdAt,
     Instant updatedAt,
-    Instant lastLoginAt
-) {}
+    Instant lastLoginAt,
+    String province,
+    String district,
+    String ward,
+    String streetAddress,
+    Double latitude,
+    Double longitude,
+    Gender gender,
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @Schema(description = "Current seller reputation; omitted for users without the SELLER role")
+    ReputationResponse sellerReputation,
+    String badgeCode,
+    UUID stationHubId,
+    String stationHubName,
+    String certificationTitle
+) {
+}

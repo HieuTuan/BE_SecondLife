@@ -1,8 +1,9 @@
 package com.secondlife.secondlife.service.impl;
 
+import com.secondlife.secondlife.integration.auth.GoogleAuthServiceImpl;
 import com.google.api.client.googleapis.auth.oauth2.GoogleIdToken;
 import com.google.api.client.googleapis.auth.oauth2.GoogleIdTokenVerifier;
-import com.secondlife.secondlife.dto.GoogleUserInfo;
+import com.secondlife.secondlife.dto.response.GoogleUserInfo;
 import com.secondlife.secondlife.exception.UnauthorizedException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -72,6 +73,73 @@ class GoogleAuthServiceImplTest {
     void verifyToken_WhenThrowsException_ShouldThrowUnauthorized() throws Exception {
         when(verifier.verify("error-token")).thenThrow(new GeneralSecurityException("Crypto error"));
 
-        assertThrows(UnauthorizedException.class, () -> googleAuthService.verifyToken("error-token"));
+        UnauthorizedException ex = assertThrows(UnauthorizedException.class, () -> googleAuthService.verifyToken("error-token"));
+        assertFalse(ex.getMessage().contains("Crypto error"));
+    }
+
+    @Test
+    void verifyToken_WhenMalformedNonJwt_ShouldThrowUnauthorized() throws Exception {
+        when(verifier.verify("not-a-jwt")).thenThrow(new IllegalArgumentException("Malformed JWT"));
+
+        assertThrows(UnauthorizedException.class, () -> googleAuthService.verifyToken("not-a-jwt"));
+    }
+
+    @Test
+    void verifyToken_WhenEmailNotVerified_ShouldThrowUnauthorized() throws Exception {
+        GoogleIdToken mockToken = mock(GoogleIdToken.class);
+        GoogleIdToken.Payload payload = new GoogleIdToken.Payload();
+        payload.setEmail("unverified@gmail.com");
+        payload.setEmailVerified(false);
+        payload.setSubject("google-sub-unverified");
+
+        when(mockToken.getPayload()).thenReturn(payload);
+        when(verifier.verify("unverified-token")).thenReturn(mockToken);
+
+        assertThrows(UnauthorizedException.class, () -> googleAuthService.verifyToken("unverified-token"));
+    }
+
+    @Test
+    void verifyToken_WhenSubjectMissing_ShouldThrowUnauthorized() throws Exception {
+        GoogleIdToken mockToken = mock(GoogleIdToken.class);
+        GoogleIdToken.Payload payload = new GoogleIdToken.Payload();
+        payload.setEmail("test@gmail.com");
+        payload.setEmailVerified(true);
+        payload.setSubject("");
+
+        when(mockToken.getPayload()).thenReturn(payload);
+        when(verifier.verify("missing-sub-token")).thenReturn(mockToken);
+
+        assertThrows(UnauthorizedException.class, () -> googleAuthService.verifyToken("missing-sub-token"));
+    }
+
+    @Test
+    void verifyToken_WhenEmailMissing_ShouldThrowUnauthorized() throws Exception {
+        GoogleIdToken mockToken = mock(GoogleIdToken.class);
+        GoogleIdToken.Payload payload = new GoogleIdToken.Payload();
+        payload.setEmailVerified(true);
+        payload.setSubject("google-sub-no-email");
+
+        when(mockToken.getPayload()).thenReturn(payload);
+        when(verifier.verify("missing-email-token")).thenReturn(mockToken);
+
+        assertThrows(UnauthorizedException.class, () -> googleAuthService.verifyToken("missing-email-token"));
+    }
+
+    @Test
+    void resolveAllowedClientIds_ShouldMergePrimaryAndAdditionalClientIdsWithoutDuplicates() {
+        GoogleAuthServiceImpl service = new GoogleAuthServiceImpl();
+        ReflectionTestUtils.setField(service, "googleClientId", "web-client-id.apps.googleusercontent.com");
+        ReflectionTestUtils.setField(
+                service,
+                "additionalGoogleClientIds",
+                " android-client-id.apps.googleusercontent.com , ios-client-id.apps.googleusercontent.com , web-client-id.apps.googleusercontent.com "
+        );
+
+        var audiences = service.resolveAllowedClientIds();
+
+        assertEquals(3, audiences.size());
+        assertEquals("web-client-id.apps.googleusercontent.com", audiences.get(0));
+        assertEquals("android-client-id.apps.googleusercontent.com", audiences.get(1));
+        assertEquals("ios-client-id.apps.googleusercontent.com", audiences.get(2));
     }
 }

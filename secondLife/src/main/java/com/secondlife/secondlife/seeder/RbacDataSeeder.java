@@ -1,32 +1,53 @@
 package com.secondlife.secondlife.seeder;
 
-import com.secondlife.secondlife.entity.*;
+import com.secondlife.secondlife.entity.Permission;
+import com.secondlife.secondlife.entity.Role;
+import com.secondlife.secondlife.entity.RolePermission;
+import com.secondlife.secondlife.entity.SellerVerification;
+import com.secondlife.secondlife.entity.User;
+import com.secondlife.secondlife.entity.UserProfile;
 import com.secondlife.secondlife.enums.AccountStatus;
+import com.secondlife.secondlife.enums.EkycStatus;
 import com.secondlife.secondlife.enums.PermissionCode;
+import com.secondlife.secondlife.enums.ReviewSource;
+import com.secondlife.secondlife.enums.RiskStatus;
 import com.secondlife.secondlife.enums.RoleCode;
+import com.secondlife.secondlife.enums.SellerVerificationStatus;
+import com.secondlife.secondlife.enums.VerificationType;
 import com.secondlife.secondlife.repository.PermissionRepository;
 import com.secondlife.secondlife.repository.RoleRepository;
+import com.secondlife.secondlife.repository.SellerVerificationRepository;
 import com.secondlife.secondlife.repository.UserRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.util.*;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.EnumMap;
+import java.util.EnumSet;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 
 @Slf4j
 @Component
 @RequiredArgsConstructor
-@org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(name = "app.seeder.enabled", havingValue = "true")
+@ConditionalOnProperty(name = "app.seeder.enabled", havingValue = "true")
 public class RbacDataSeeder implements ApplicationRunner {
 
     private final RoleRepository roleRepository;
     private final PermissionRepository permissionRepository;
     private final UserRepository userRepository;
+    private final SellerVerificationRepository sellerVerificationRepository;
     private final PasswordEncoder passwordEncoder;
 
     @Value("${app.seeder.admin.enabled}")
@@ -53,17 +74,53 @@ public class RbacDataSeeder implements ApplicationRunner {
     @Value("${app.seeder.seller.full-name}")
     private String sellerFullName;
 
-    @Value("${app.seeder.buyer.enabled:false}")
+    @Value("${app.seeder.buyer.enabled}")
     private boolean buyerSeederEnabled;
 
-    @Value("${app.seeder.buyer.email:}")
+    @Value("${app.seeder.buyer.email}")
     private String buyerEmail;
 
-    @Value("${app.seeder.buyer.password:}")
+    @Value("${app.seeder.buyer.password}")
     private String buyerPassword;
 
-    @Value("${app.seeder.buyer.full-name:}")
+    @Value("${app.seeder.buyer.full-name}")
     private String buyerFullName;
+
+    @Value("${app.seeder.inspection-center.enabled}")
+    private boolean inspectionCenterSeederEnabled;
+
+    @Value("${app.seeder.inspection-center.email}")
+    private String inspectionCenterEmail;
+
+    @Value("${app.seeder.inspection-center.password}")
+    private String inspectionCenterPassword;
+
+    @Value("${app.seeder.inspection-center.full-name}")
+    private String inspectionCenterFullName;
+
+    @Value("${app.seeder.inspector.enabled}")
+    private boolean inspectorSeederEnabled;
+
+    @Value("${app.seeder.inspector.email}")
+    private String inspectorEmail;
+
+    @Value("${app.seeder.inspector.password}")
+    private String inspectorPassword;
+
+    @Value("${app.seeder.inspector.full-name}")
+    private String inspectorFullName;
+
+    @Value("${app.seeder.staff.enabled}")
+    private boolean staffSeederEnabled;
+
+    @Value("${app.seeder.staff.email}")
+    private String staffEmail;
+
+    @Value("${app.seeder.staff.password}")
+    private String staffPassword;
+
+    @Value("${app.seeder.staff.full-name}")
+    private String staffFullName;
 
     @Override
     @Transactional
@@ -86,6 +143,9 @@ public class RbacDataSeeder implements ApplicationRunner {
         seedAdminUser(roles.get(RoleCode.ADMIN));
         seedSellerUser(roles.get(RoleCode.SELLER), roles.get(RoleCode.BUYER));
         seedBuyerUser(roles.get(RoleCode.BUYER));
+        seedInspectionCenterUser(roles.get(RoleCode.INSPECTION_CENTER));
+        seedInspectorUser(roles.get(RoleCode.INSPECTOR));
+        seedStaffUser(roles.get(RoleCode.STAFF));
 
         log.info("RBAC and Initial Data Seeding completed successfully.");
     }
@@ -101,6 +161,7 @@ public class RbacDataSeeder implements ApplicationRunner {
                 Map.entry(PermissionCode.SELLER_VERIFICATION_READ_SELF, new String[]{"Read Own Seller Verification", "Allows checking personal seller verification status"}),
                 Map.entry(PermissionCode.LISTING_CREATE_SELF, new String[]{"Create Own Listing", "Allows creating own listings"}),
                 Map.entry(PermissionCode.LISTING_PUBLISH_SELF, new String[]{"Publish Own Listing", "Allows publishing own listings"}),
+                Map.entry(PermissionCode.LISTING_VALUATION_SELF, new String[]{"Value Own Listing", "Allows paid AI valuation and reading own valuation history"}),
                 Map.entry(PermissionCode.CREDIT_READ_SELF, new String[]{"Read Own Credits", "Allows reading own credit balances and pricing"}),
                 Map.entry(PermissionCode.CREDIT_PURCHASE_SELF, new String[]{"Purchase Own Credits", "Allows purchasing listing and valuation credits"}),
                 Map.entry(PermissionCode.INSPECTION_REPORT_SUBMIT, new String[]{"Submit Inspection Report", "Allows submitting inspection reports"}),
@@ -116,6 +177,7 @@ public class RbacDataSeeder implements ApplicationRunner {
                 Map.entry(PermissionCode.ADMIN_PRICING_MANAGE, new String[]{"Manage Pricing", "Allows admin pricing management"}),
                 Map.entry(PermissionCode.ADMIN_COMMISSION_MANAGE, new String[]{"Manage Commission", "Allows admin commission management"}),
                 Map.entry(PermissionCode.ADMIN_CONFIG_MANAGE, new String[]{"Manage Configuration", "Allows admin configuration management"}),
+                Map.entry(PermissionCode.ADMIN_CATALOG_MANAGE, new String[]{"Manage Product Catalog", "Create, update and delete categories and product item types"}),
                 Map.entry(PermissionCode.ADMIN_PERMANENT_BAN, new String[]{"Permanently Ban Users", "Allows admin permanent bans"}),
                 Map.entry(PermissionCode.ADMIN_HIGH_VALUE_PAYOUT, new String[]{"Approve High Value Payouts", "Allows admin high value payout approval"}),
                 Map.entry(PermissionCode.USER_READ_ANY, new String[]{"Read Any User", "Allows viewing details of any user in the system"}),
@@ -129,6 +191,9 @@ public class RbacDataSeeder implements ApplicationRunner {
                 Map.entry(PermissionCode.INSPECTION_ORDER_READ_ANY, new String[]{"Read All Inspections", "Read and filter all inspection orders"}),
                 Map.entry(PermissionCode.INSPECTION_ORDER_ASSIGN, new String[]{"Assign Inspection Orders", "Assign orders to active inspectors"}),
                 Map.entry(PermissionCode.INSPECTION_STAFF_MANAGE, new String[]{"Manage Inspectors", "Create and list inspectors"}),
+                Map.entry(PermissionCode.INSPECTION_CHECKLIST_MANAGE, new String[]{"Manage Inspection Checklist", "Allows managing inspection checklists and criteria"}),
+                Map.entry(PermissionCode.INSPECTION_FEE_MANAGE, new String[]{"Manage Inspection Fees", "Allows proposing and managing inspection fees"}),
+                Map.entry(PermissionCode.INSPECTION_REQUEST_SELF, new String[]{"Request Inspection", "Allows requesting and negotiating inspection on items"}),
                 Map.entry(PermissionCode.AI_CHAT_SELF, new String[]{"Use Own AI Chat", "Use own chat sessions"}),
                 Map.entry(PermissionCode.MEDIA_UPLOAD_SELF, new String[]{"Upload Media", "Upload images"})
         );
@@ -181,7 +246,8 @@ public class RbacDataSeeder implements ApplicationRunner {
                 permissions.get(PermissionCode.PROFILE_UPDATE_SELF),
                 permissions.get(PermissionCode.PASSWORD_CHANGE_SELF),
                 permissions.get(PermissionCode.SELLER_VERIFICATION_SUBMIT),
-                permissions.get(PermissionCode.SELLER_VERIFICATION_READ_SELF)
+                permissions.get(PermissionCode.SELLER_VERIFICATION_READ_SELF),
+                permissions.get(PermissionCode.INSPECTION_REQUEST_SELF)
         ));
 
         // SELLER
@@ -192,8 +258,10 @@ public class RbacDataSeeder implements ApplicationRunner {
                 permissions.get(PermissionCode.SELLER_VERIFICATION_READ_SELF),
                 permissions.get(PermissionCode.LISTING_CREATE_SELF),
                 permissions.get(PermissionCode.LISTING_PUBLISH_SELF),
+                permissions.get(PermissionCode.LISTING_VALUATION_SELF),
                 permissions.get(PermissionCode.CREDIT_READ_SELF),
-                permissions.get(PermissionCode.CREDIT_PURCHASE_SELF)
+                permissions.get(PermissionCode.CREDIT_PURCHASE_SELF),
+                permissions.get(PermissionCode.INSPECTION_REQUEST_SELF)
         ));
 
         // STAFF
@@ -227,6 +295,8 @@ public class RbacDataSeeder implements ApplicationRunner {
                 permissions.get(PermissionCode.INSPECTION_ORDER_READ_ANY),
                 permissions.get(PermissionCode.INSPECTION_ORDER_ASSIGN),
                 permissions.get(PermissionCode.INSPECTION_STAFF_MANAGE),
+                permissions.get(PermissionCode.INSPECTION_CHECKLIST_MANAGE),
+                permissions.get(PermissionCode.INSPECTION_FEE_MANAGE),
                 permissions.get(PermissionCode.PROFILE_READ_SELF),
                 permissions.get(PermissionCode.PROFILE_UPDATE_SELF),
                 permissions.get(PermissionCode.PASSWORD_CHANGE_SELF)
@@ -290,7 +360,7 @@ public class RbacDataSeeder implements ApplicationRunner {
         User sellerUser = userRepository.findByEmailIgnoreCase(normalizedSellerEmail).orElse(null);
 
         if (sellerUser != null) {
-            log.warn("Seller seed account already exists; skipping changes to credentials and roles");
+            log.info("Seller seed account [{}] already exists; skipping", normalizedSellerEmail);
             return;
         }
 
@@ -306,8 +376,32 @@ public class RbacDataSeeder implements ApplicationRunner {
             sellerUser.addRole(sellerRole);
         }
 
-        userRepository.save(sellerUser);
+        sellerUser = userRepository.save(sellerUser);
+        ensureSellerVerification(sellerUser);
         log.info("Successfully seeded default Seller user [{}] from environment variables.", normalizedSellerEmail);
+    }
+
+    private void ensureSellerVerification(User user) {
+        if (sellerVerificationRepository == null || user == null) return;
+        if (!sellerVerificationRepository.existsByUserIdAndStatus(user.getId(), SellerVerificationStatus.APPROVED)) {
+            SellerVerification sv = new SellerVerification(
+                    user,
+                    VerificationType.CITIZEN_ID,
+                    null,
+                    "https://res.cloudinary.com/dmcodhbcc/image/upload/v1/sample_id_front.jpg",
+                    "https://res.cloudinary.com/dmcodhbcc/image/upload/v1/sample_id_back.jpg",
+                    "https://res.cloudinary.com/dmcodhbcc/image/upload/v1/sample_selfie.jpg"
+            );
+            sv.setDocumentNumberHash("seed-hash-" + user.getId());
+            sv.setDocumentNumberMasked("079******001");
+            sv.setStatus(SellerVerificationStatus.APPROVED);
+            sv.setEkycStatus(EkycStatus.PASSED);
+            sv.setRiskStatus(RiskStatus.CLEAR);
+            sv.setReviewSource(ReviewSource.SYSTEM);
+            sv.setReviewedAt(Instant.now());
+            sellerVerificationRepository.save(sv);
+            log.info("Seeded approved seller verification for user [{}]", user.getEmail());
+        }
     }
 
     private void seedBuyerUser(Role buyerRole) {
@@ -335,5 +429,65 @@ public class RbacDataSeeder implements ApplicationRunner {
         buyerUser.addRole(buyerRole);
         userRepository.save(buyerUser);
         log.info("Successfully seeded Buyer user [{}] from environment variables.", normalizedBuyerEmail);
+    }
+
+    private void seedInspectionCenterUser(Role centerRole) {
+        if (!inspectionCenterSeederEnabled) {
+            return;
+        }
+        if (centerRole == null) return;
+        
+        String normalizedEmail = inspectionCenterEmail.trim().toLowerCase(Locale.ROOT);
+        if (userRepository.existsByEmailIgnoreCase(normalizedEmail)) {
+            log.info("Inspection Center seed account [{}] already exists; skipping", normalizedEmail);
+            return;
+        }
+
+        User centerUser = new User(normalizedEmail, passwordEncoder.encode(inspectionCenterPassword), AccountStatus.ACTIVE);
+        centerUser.setEmailVerified(true);
+        centerUser.setProfile(new UserProfile(centerUser, inspectionCenterFullName.trim(), null, null));
+        centerUser.addRole(centerRole);
+        userRepository.save(centerUser);
+        log.info("Successfully seeded Inspection Center user [{}]", normalizedEmail);
+    }
+
+    private void seedInspectorUser(Role inspectorRole) {
+        if (!inspectorSeederEnabled) {
+            return;
+        }
+        if (inspectorRole == null) return;
+        
+        String normalizedEmail = inspectorEmail.trim().toLowerCase(Locale.ROOT);
+        if (userRepository.existsByEmailIgnoreCase(normalizedEmail)) {
+            log.info("Inspector seed account [{}] already exists; skipping", normalizedEmail);
+            return;
+        }
+
+        User inspectorUser = new User(normalizedEmail, passwordEncoder.encode(inspectorPassword), AccountStatus.ACTIVE);
+        inspectorUser.setEmailVerified(true);
+        inspectorUser.setProfile(new UserProfile(inspectorUser, inspectorFullName.trim(), null, null));
+        inspectorUser.addRole(inspectorRole);
+        userRepository.save(inspectorUser);
+        log.info("Successfully seeded Inspector user [{}]", normalizedEmail);
+    }
+
+    private void seedStaffUser(Role staffRole) {
+        if (!staffSeederEnabled) {
+            return;
+        }
+        if (staffRole == null) return;
+        
+        String normalizedEmail = staffEmail.trim().toLowerCase(Locale.ROOT);
+        if (userRepository.existsByEmailIgnoreCase(normalizedEmail)) {
+            log.info("Staff seed account [{}] already exists; skipping", normalizedEmail);
+            return;
+        }
+
+        User staffUser = new User(normalizedEmail, passwordEncoder.encode(staffPassword), AccountStatus.ACTIVE);
+        staffUser.setEmailVerified(true);
+        staffUser.setProfile(new UserProfile(staffUser, staffFullName.trim(), null, null));
+        staffUser.addRole(staffRole);
+        userRepository.save(staffUser);
+        log.info("Successfully seeded Staff user [{}]", normalizedEmail);
     }
 }

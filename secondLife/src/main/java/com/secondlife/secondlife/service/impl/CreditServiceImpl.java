@@ -1,13 +1,12 @@
 package com.secondlife.secondlife.service.impl;
 
+import com.secondlife.secondlife.dto.response.CreditBalanceResponse;
 import com.secondlife.secondlife.entity.TopupPackage;
-import com.secondlife.secondlife.entity.User;
-import com.secondlife.secondlife.entity.UserCredit;
 import com.secondlife.secondlife.repository.TopupPackageRepository;
-import com.secondlife.secondlife.repository.UserCreditRepository;
 import com.secondlife.secondlife.repository.UserRepository;
+import com.secondlife.secondlife.service.CreditBalanceService;
 import com.secondlife.secondlife.service.CreditService;
-import com.secondlife.secondlife.exception.ConflictException;
+
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -16,63 +15,30 @@ import java.util.UUID;
 
 @Service
 public class CreditServiceImpl implements CreditService {
-
-    private final UserCreditRepository userCreditRepository;
     private final TopupPackageRepository topupPackageRepository;
     private final UserRepository userRepository;
+    private final CreditBalanceService creditBalanceService;
 
-    public CreditServiceImpl(UserCreditRepository userCreditRepository,
-                             TopupPackageRepository topupPackageRepository,
-                             UserRepository userRepository) {
-        this.userCreditRepository = userCreditRepository;
+    public CreditServiceImpl(TopupPackageRepository topupPackageRepository,
+                             UserRepository userRepository, CreditBalanceService creditBalanceService) {
         this.topupPackageRepository = topupPackageRepository;
         this.userRepository = userRepository;
+        this.creditBalanceService = creditBalanceService;
     }
 
     @Override
     @Transactional(readOnly = true)
-    public UserCredit getUserCredit(UUID userId) {
-        return userCreditRepository.findByUserId(userId)
-                .orElseGet(() -> {
-                    // Create default credit if not exists
-                    User user = userRepository.findById(userId)
-                            .orElseThrow(() -> new RuntimeException("User not found"));
-                    UserCredit newCredit = new UserCredit(user);
-                    return userCreditRepository.save(newCredit);
-                });
+    public CreditBalanceResponse getUserCredit(UUID userId) {
+        // Create user check
+        userRepository.findById(userId)
+                .orElseThrow(() -> new RuntimeException("User not found"));
+        return creditBalanceService.getBalance(userId);
     }
 
     @Override
     @Transactional(readOnly = true)
     public List<TopupPackage> getAllTopupPackages() {
-        return topupPackageRepository.findAll();
+        return topupPackageRepository.findByActiveTrueOrderByNameAscIdAsc();
     }
 
-    @Override
-    @Transactional
-    public UserCredit purchaseTopupPackage(UUID userId, UUID packageId) {
-        throw new ConflictException("Legacy topup purchase is unavailable until payment processing is integrated");
-    }
-
-    @Override
-    @Transactional
-    public void deductPostCredit(UUID userId) {
-        UserCredit userCredit = getUserCredit(userId);
-        if (userCredit.getPostCredits() <= 0) {
-            throw new RuntimeException("Insufficient post credits");
-        }
-        userCredit.setPostCredits(userCredit.getPostCredits() - 1);
-        userCreditRepository.save(userCredit);
-    }
-
-    @Override
-    @Transactional
-    public void deductChatCredit(UUID userId) {
-        UserCredit userCredit = getUserCredit(userId);
-        if (userCredit.getChatCredits() <= 0) {
-            throw new RuntimeException("Insufficient chat credits");
-        }
-        userCredit.setChatCredits(userCredit.getChatCredits() - 1);
-        userCreditRepository.save(userCredit);
-    }
 }

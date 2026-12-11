@@ -2,14 +2,15 @@ package com.secondlife.secondlife.service.impl;
 
 import com.secondlife.secondlife.common.PageResponse;
 import com.secondlife.secondlife.config.EkycRecoveryProperties;
-import com.secondlife.secondlife.dto.ekyc.EkycRequest;
-import com.secondlife.secondlife.dto.ekyc.EkycResult;
+import com.secondlife.secondlife.dto.request.EkycRequest;
 import com.secondlife.secondlife.dto.request.SellerVerificationRequest;
 import com.secondlife.secondlife.dto.request.SellerVerificationResubmitRequest;
 import com.secondlife.secondlife.dto.request.SellerVerificationReviewRequest;
 import com.secondlife.secondlife.dto.response.AdminSellerVerificationDetailResponse;
+import com.secondlife.secondlife.dto.response.EkycResult;
+import com.secondlife.secondlife.dto.response.SellerOnboardingResponse;
+import com.secondlife.secondlife.dto.response.SellerRiskResult;
 import com.secondlife.secondlife.dto.response.SellerVerificationResponse;
-import com.secondlife.secondlife.dto.risk.SellerRiskResult;
 import com.secondlife.secondlife.entity.SellerVerification;
 import com.secondlife.secondlife.entity.SellerVerificationEvent;
 import com.secondlife.secondlife.entity.User;
@@ -21,9 +22,10 @@ import com.secondlife.secondlife.enums.RoleCode;
 import com.secondlife.secondlife.enums.SellerVerificationStatus;
 import com.secondlife.secondlife.enums.VerificationEventType;
 import com.secondlife.secondlife.exception.BadRequestException;
-import com.secondlife.secondlife.exception.ForbiddenException;
 import com.secondlife.secondlife.exception.ConflictException;
+import com.secondlife.secondlife.exception.ForbiddenException;
 import com.secondlife.secondlife.exception.NotFoundException;
+import com.secondlife.secondlife.exception.TooManyRequestsException;
 import com.secondlife.secondlife.mapper.SellerVerificationMapper;
 import com.secondlife.secondlife.repository.SellerVerificationEventRepository;
 import com.secondlife.secondlife.repository.SellerVerificationRepository;
@@ -31,9 +33,13 @@ import com.secondlife.secondlife.repository.UserRepository;
 import com.secondlife.secondlife.service.EkycService;
 import com.secondlife.secondlife.service.NotificationService;
 import com.secondlife.secondlife.service.RoleAssignmentService;
+import com.secondlife.secondlife.service.SellerOnboardingService;
 import com.secondlife.secondlife.service.SellerRiskService;
 import com.secondlife.secondlife.service.SellerVerificationService;
+
 import lombok.extern.slf4j.Slf4j;
+
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -43,12 +49,16 @@ import org.springframework.transaction.annotation.Transactional;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 @Slf4j
 @Service
@@ -61,6 +71,11 @@ public class SellerVerificationServiceImpl implements SellerVerificationService 
             SellerVerificationStatus.NEEDS_REVIEW
     );
 
+    private static final int DEFAULT_MAX_DAILY_FAILED_SUBMISSIONS = 5;
+    private static final int DEFAULT_SUBMISSION_COOLDOWN_HOURS = 24;
+    private static final ZoneId VIETNAM_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
+    private static final DateTimeFormatter COOLDOWN_UNLOCK_FORMAT = DateTimeFormatter.ofPattern("HH:mm 'ngày' dd/MM/yyyy");
+
     private final SellerVerificationRepository sellerVerificationRepository;
     private final SellerVerificationEventRepository sellerVerificationEventRepository;
     private final UserRepository userRepository;
@@ -71,6 +86,9 @@ public class SellerVerificationServiceImpl implements SellerVerificationService 
     private final NotificationService notificationService;
     private final EkycRecoveryProperties recoveryProperties;
     private final int maxResubmissions;
+    private final SellerOnboardingService onboarding;
+    private final int maxDailyFailedSubmissions;
+    private final int submissionCooldownHours;
 
     public SellerVerificationServiceImpl(
             SellerVerificationRepository sellerVerificationRepository,
@@ -82,7 +100,28 @@ public class SellerVerificationServiceImpl implements SellerVerificationService 
             SellerVerificationMapper sellerVerificationMapper,
             NotificationService notificationService,
             EkycRecoveryProperties recoveryProperties,
-            @Value("${app.ekyc.max-resubmissions}") int maxResubmissions) {
+            int maxResubmissions,
+            SellerOnboardingService onboarding) {
+        this(sellerVerificationRepository, sellerVerificationEventRepository, userRepository, roleAssignmentService,
+                ekycService, sellerRiskService, sellerVerificationMapper, notificationService, recoveryProperties,
+                maxResubmissions, onboarding, DEFAULT_MAX_DAILY_FAILED_SUBMISSIONS, DEFAULT_SUBMISSION_COOLDOWN_HOURS);
+    }
+
+    @Autowired
+    public SellerVerificationServiceImpl(
+            SellerVerificationRepository sellerVerificationRepository,
+            SellerVerificationEventRepository sellerVerificationEventRepository,
+            UserRepository userRepository,
+            RoleAssignmentService roleAssignmentService,
+            EkycService ekycService,
+            SellerRiskService sellerRiskService,
+            SellerVerificationMapper sellerVerificationMapper,
+            NotificationService notificationService,
+            EkycRecoveryProperties recoveryProperties,
+            @Value("${app.ekyc.max-resubmissions}") int maxResubmissions,
+            SellerOnboardingService onboarding,
+            @Value("${app.ekyc.max-daily-submissions:5}") int maxDailyFailedSubmissions,
+            @Value("${app.ekyc.submission-cooldown-hours:24}") int submissionCooldownHours) {
         this.sellerVerificationRepository = sellerVerificationRepository;
         this.sellerVerificationEventRepository = sellerVerificationEventRepository;
         this.userRepository = userRepository;
@@ -93,6 +132,9 @@ public class SellerVerificationServiceImpl implements SellerVerificationService 
         this.notificationService = notificationService;
         this.recoveryProperties = recoveryProperties;
         this.maxResubmissions = maxResubmissions;
+        this.onboarding = onboarding;
+        this.maxDailyFailedSubmissions = maxDailyFailedSubmissions;
+        this.submissionCooldownHours = submissionCooldownHours;
     }
 
     @Override
@@ -105,10 +147,14 @@ public class SellerVerificationServiceImpl implements SellerVerificationService 
             throw new ConflictException("Người dùng đã có vai trò SELLER trong hệ thống");
         }
 
+        onboarding.requireCompleted(userId);
+
         boolean hasActiveRequest = sellerVerificationRepository.existsByUserIdAndStatusIn(userId, ACTIVE_STATUSES);
         if (hasActiveRequest) {
-            throw new ConflictException("Người dùng đã có một yêu cầu xác thực người bán đang được xử lý");
+            throw new ConflictException("Bạn đã có hồ sơ xác thực người bán đang được xử lý. Retry xử lý lại hồ sơ cũ, không tạo hồ sơ mới. Gọi GET /api/v1/seller-verifications/me để xem trạng thái hiện tại.");
         }
+
+        enforceSubmissionCooldown(userId);
 
         String rawDocNumber = request.documentNumber().trim();
         String docHash = hashDocumentNumber(rawDocNumber);
@@ -138,12 +184,107 @@ public class SellerVerificationServiceImpl implements SellerVerificationService 
         return executeDecisionPipeline(saved, user, rawDocNumber, "USER");
     }
 
+    private void enforceSubmissionCooldown(UUID userId) {
+        if (maxDailyFailedSubmissions <= 0 || submissionCooldownHours <= 0) {
+            return;
+        }
+        Instant now = Instant.now();
+        Instant windowStart = now.minus(Duration.ofHours(submissionCooldownHours));
+        List<Instant> recentRejections = sellerVerificationRepository
+                .findRecentSubmittedAtByUserIdAndStatusSince(userId, SellerVerificationStatus.REJECTED, windowStart);
+        if (recentRejections.size() < maxDailyFailedSubmissions) {
+            return;
+        }
+        Instant latestRejectedAt = recentRejections.get(0);
+        Instant unlockAt = latestRejectedAt.plus(Duration.ofHours(submissionCooldownHours));
+        if (unlockAt.isAfter(now)) {
+            String unlockText = unlockAt.atZone(VIETNAM_ZONE).format(COOLDOWN_UNLOCK_FORMAT);
+            log.warn("Seller verification cooldown active for user {}: {} rejected attempts within {}h, unlockAt={}",
+                    userId, recentRejections.size(), submissionCooldownHours, unlockAt);
+            throw new TooManyRequestsException(String.format(
+                    "Bạn đã gửi hồ sơ xác thực bị từ chối %d lần trong %d giờ qua. Vì lý do bảo mật, vui lòng thử lại sau %s.",
+                    maxDailyFailedSubmissions, submissionCooldownHours, unlockText
+            ));
+        }
+    }
+
+    private SellerVerificationResponse mapToSellerVerificationResponse(SellerVerification verification, UUID userId) {
+        if (verification == null) return null;
+        UUID targetUserId = userId != null ? userId : (verification.getUser() != null ? verification.getUser().getId() : null);
+        var shop = onboardingOrNull(targetUserId);
+        var events = sellerVerificationEventRepository.findByVerificationIdOrderByCreatedAtAsc(verification.getId());
+        return mapToSellerVerificationResponse(verification, shop, events);
+    }
+
+    private SellerOnboardingResponse onboardingOrNull(UUID userId) {
+        if (userId == null) return null;
+        try { return onboarding.get(userId); }
+        catch (Exception ignored) { return null; }
+    }
+
+    private SellerVerificationResponse mapToSellerVerificationResponse(SellerVerification verification,
+            SellerOnboardingResponse shop, List<SellerVerificationEvent> events) {
+        String address = null;
+        if (shop != null && shop.pickupAddress() != null) {
+            String rawAddress = shop.pickupAddress().address();
+            address = rawAddress == null || rawAddress.isBlank() ? "" : rawAddress.trim();
+        }
+        return sellerVerificationMapper.toResponse(verification, shop == null ? null : shop.shopName(),
+                shop == null ? null : shop.email(), shop == null ? null : shop.phone(), address, events);
+    }
+
     @Override
     @Transactional(readOnly = true)
     public SellerVerificationResponse getCurrentVerification(UUID userId) {
         SellerVerification verification = sellerVerificationRepository.findTopByUserIdOrderBySubmittedAtDesc(userId)
-                .orElseThrow(() -> new NotFoundException("Chưa tìm thấy yêu cầu xác thực người bán nào của tài khoản này"));
-        return sellerVerificationMapper.toResponse(verification);
+                .orElse(null);
+        if (verification == null) {
+            return null;
+        }
+        return mapToSellerVerificationResponse(verification, userId);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<SellerVerificationResponse> getVerificationHistory(UUID userId) {
+        List<SellerVerification> list = sellerVerificationRepository.findAllByUserIdOrderBySubmittedAtDesc(userId);
+        if (list.isEmpty()) return List.of();
+        var shop = onboardingOrNull(userId);
+        var eventsByVerification = sellerVerificationEventRepository
+                .findByVerificationIdInOrderByCreatedAtAsc(list.stream().map(SellerVerification::getId).toList()).stream()
+                .collect(Collectors.groupingBy(event -> event.getVerification().getId()));
+        return list.stream().map(verification -> mapToSellerVerificationResponse(verification, shop,
+                eventsByVerification.getOrDefault(verification.getId(), List.of()))).toList();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public SellerVerificationResponse getVerificationById(UUID userId, UUID verificationId) {
+        SellerVerification verification = sellerVerificationRepository.findByIdWithDetails(verificationId)
+                .orElseThrow(() -> new NotFoundException("Không tìm thấy hồ sơ xác thực với id: " + verificationId));
+        if (verification.getUser() != null && !verification.getUser().getId().equals(userId)) {
+            throw new ForbiddenException("Hồ sơ xác thực này không thuộc tài khoản hiện tại");
+        }
+        return mapToSellerVerificationResponse(verification, userId);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public SellerVerificationResponse getVerificationByStatus(UUID userId, SellerVerificationStatus status) {
+        SellerVerification verification = sellerVerificationRepository.findTopByUserIdAndStatusOrderBySubmittedAtDesc(userId, status)
+                .orElse(null);
+        if (verification == null) {
+            return null;
+        }
+        return mapToSellerVerificationResponse(verification, userId);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public AdminSellerVerificationDetailResponse getStaffVerificationByUserId(UUID userId) {
+        SellerVerification verification = sellerVerificationRepository.findTopByUserIdOrderBySubmittedAtDesc(userId)
+                .orElseThrow(() -> new NotFoundException("Người bán này chưa có hồ sơ xác thực eKYC nào"));
+        return getAdminVerificationById(verification.getId());
     }
 
     @Override
@@ -155,6 +296,8 @@ public class SellerVerificationServiceImpl implements SellerVerificationService 
         if (!verification.getUser().getId().equals(userId)) {
             throw new ForbiddenException("Hồ sơ xác thực này không thuộc tài khoản hiện tại");
         }
+
+        onboarding.requireCompleted(userId);
 
         if (verification.getStatus() != SellerVerificationStatus.RESUBMIT_REQUIRED) {
             throw new ConflictException(String.format(
@@ -227,7 +370,32 @@ public class SellerVerificationServiceImpl implements SellerVerificationService 
         SellerVerification verification = sellerVerificationRepository.findByIdWithDetails(verificationId)
                 .orElseThrow(() -> new NotFoundException("Không tìm thấy hồ sơ xác thực với id: " + verificationId));
         List<SellerVerificationEvent> events = sellerVerificationEventRepository.findByVerificationIdOrderByCreatedAtAsc(verificationId);
-        return sellerVerificationMapper.toDetailResponse(verification, events);
+
+        String shopName = null;
+        String shopEmail = null;
+        String phone = null;
+        String pickupAddressText = null;
+
+        if (verification.getUser() != null) {
+            UUID targetUserId = verification.getUser().getId();
+            try {
+                var onbResp = onboarding.get(targetUserId);
+                if (onbResp != null) {
+                    shopName = onbResp.shopName();
+                    shopEmail = onbResp.email();
+                    phone = onbResp.phone();
+                    if (onbResp.pickupAddress() != null) {
+                        var pa = onbResp.pickupAddress();
+                        StringBuilder sb = new StringBuilder();
+                        if (pa.address() != null && !pa.address().isBlank()) sb.append(pa.address().trim());
+                        pickupAddressText = sb.toString();
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
+
+        return sellerVerificationMapper.toDetailResponse(verification, shopName, shopEmail, phone, pickupAddressText, events);
     }
 
     @Override
@@ -236,15 +404,17 @@ public class SellerVerificationServiceImpl implements SellerVerificationService 
         SellerVerification verification = sellerVerificationRepository.findByIdForUpdate(verificationId)
                 .orElseThrow(() -> new NotFoundException("Không tìm thấy hồ sơ xác thực với id: " + verificationId));
 
-        if (verification.getStatus() != SellerVerificationStatus.NEEDS_REVIEW) {
+        if (verification.getStatus() != SellerVerificationStatus.NEEDS_REVIEW
+                && verification.getStatus() != SellerVerificationStatus.EKYC_PENDING
+                && verification.getStatus() != SellerVerificationStatus.SUBMITTED) {
             throw new ConflictException(String.format(
-                    "Chỉ hồ sơ ở trạng thái NEEDS_REVIEW mới có thể phê duyệt bởi Quản trị viên. Trạng thái hiện tại: %s",
+                    "Chỉ hồ sơ ở trạng thái chờ duyệt mới có thể phê duyệt. Trạng thái hiện tại: %s",
                     verification.getStatus()
             ));
         }
 
         User admin = userRepository.findById(adminId)
-                .orElseThrow(() -> new NotFoundException("Không tìm thấy thông tin Quản trị viên với id: " + adminId));
+                .orElseThrow(() -> new NotFoundException("Không tìm thấy thông tin quản trị viên / nhân viên với id: " + adminId));
 
         User targetUser = verification.getUser();
 
@@ -261,12 +431,13 @@ public class SellerVerificationServiceImpl implements SellerVerificationService 
         verification.setRejectionReason(null);
 
         roleAssignmentService.grantRole(targetUser.getId(), RoleCode.SELLER);
+        onboarding.savePickupAfterApproval(targetUser.getId());
 
         SellerVerification saved = sellerVerificationRepository.save(verification);
         recordEvent(saved, VerificationEventType.ADMIN_APPROVED, fromStatus, SellerVerificationStatus.APPROVED,
-                verification.getReasonCode(), "ADMIN", admin, "Quản trị viên đã phê duyệt hồ sơ người bán");
+                verification.getReasonCode(), "ADMIN", admin, "Nhân viên / Quản trị viên đã phê duyệt hồ sơ người bán");
 
-        log.info("Admin {} explicitly APPROVED seller verification {} for user {}",
+        log.info("Admin/Staff {} explicitly APPROVED seller verification {} for user {}",
                 admin.getId(), verificationId, targetUser.getId());
 
         notificationService.sendSellerVerificationApproved(targetUser);
@@ -280,15 +451,17 @@ public class SellerVerificationServiceImpl implements SellerVerificationService 
         SellerVerification verification = sellerVerificationRepository.findByIdForUpdate(verificationId)
                 .orElseThrow(() -> new NotFoundException("Không tìm thấy hồ sơ xác thực với id: " + verificationId));
 
-        if (verification.getStatus() != SellerVerificationStatus.NEEDS_REVIEW) {
+        if (verification.getStatus() != SellerVerificationStatus.NEEDS_REVIEW
+                && verification.getStatus() != SellerVerificationStatus.EKYC_PENDING
+                && verification.getStatus() != SellerVerificationStatus.SUBMITTED) {
             throw new ConflictException(String.format(
-                    "Chỉ hồ sơ ở trạng thái NEEDS_REVIEW mới có thể từ chối bởi Quản trị viên. Trạng thái hiện tại: %s",
+                    "Chỉ hồ sơ ở trạng thái chờ duyệt mới có thể từ chối. Trạng thái hiện tại: %s",
                     verification.getStatus()
             ));
         }
 
         User admin = userRepository.findById(adminId)
-                .orElseThrow(() -> new NotFoundException("Không tìm thấy thông tin Quản trị viên với id: " + adminId));
+                .orElseThrow(() -> new NotFoundException("Không tìm thấy thông tin quản trị viên / nhân viên với id: " + adminId));
 
         SellerVerificationStatus fromStatus = verification.getStatus();
         verification.transitionTo(SellerVerificationStatus.REJECTED);
@@ -300,12 +473,51 @@ public class SellerVerificationServiceImpl implements SellerVerificationService 
         SellerVerification saved = sellerVerificationRepository.save(verification);
         recordEvent(saved, VerificationEventType.ADMIN_REJECTED, fromStatus, SellerVerificationStatus.REJECTED,
                 verification.getReasonCode(), "ADMIN", admin,
-                "Quản trị viên từ chối hồ sơ: " + request.rejectionReason().trim());
+                "Nhân viên / Quản trị viên từ chối hồ sơ: " + request.rejectionReason().trim());
 
-        log.info("Admin {} explicitly REJECTED seller verification {} for user {}",
+        log.info("Admin/Staff {} explicitly REJECTED seller verification {} for user {}",
                 admin.getId(), verificationId, verification.getUser().getId());
 
         notificationService.sendSellerVerificationRejected(verification.getUser(), request.rejectionReason().trim());
+
+        return sellerVerificationMapper.toResponse(saved);
+    }
+
+    @Override
+    @Transactional
+    public SellerVerificationResponse requestResubmitVerification(UUID reviewerId, UUID verificationId, SellerVerificationReviewRequest request) {
+        SellerVerification verification = sellerVerificationRepository.findByIdForUpdate(verificationId)
+                .orElseThrow(() -> new NotFoundException("Không tìm thấy hồ sơ xác thực với id: " + verificationId));
+
+        if (verification.getStatus() != SellerVerificationStatus.NEEDS_REVIEW
+                && verification.getStatus() != SellerVerificationStatus.EKYC_PENDING
+                && verification.getStatus() != SellerVerificationStatus.SUBMITTED) {
+            throw new ConflictException(String.format(
+                    "Chỉ hồ sơ ở trạng thái chờ duyệt mới có thể yêu cầu nộp lại. Trạng thái hiện tại: %s",
+                    verification.getStatus()
+            ));
+        }
+
+        User reviewer = userRepository.findById(reviewerId)
+                .orElseThrow(() -> new NotFoundException("Không tìm thấy thông tin người kiểm duyệt với id: " + reviewerId));
+
+        SellerVerificationStatus fromStatus = verification.getStatus();
+        verification.transitionTo(SellerVerificationStatus.RESUBMIT_REQUIRED);
+        verification.setReviewSource(ReviewSource.ADMIN);
+        verification.setReviewedBy(reviewer);
+        verification.setReviewedAt(Instant.now());
+        verification.setRejectionReason(request.rejectionReason().trim());
+
+        SellerVerification saved = sellerVerificationRepository.save(verification);
+        recordEvent(saved, VerificationEventType.RESUBMISSION_REQUIRED, fromStatus, SellerVerificationStatus.RESUBMIT_REQUIRED,
+                verification.getReasonCode(), "ADMIN", reviewer,
+                "Nhân viên yêu cầu nộp lại chứng từ: " + request.rejectionReason().trim());
+
+        log.info("Reviewer {} requested resubmission for seller verification {} for user {}",
+                reviewer.getId(), verificationId, verification.getUser().getId());
+
+        notificationService.sendSellerVerificationRejected(verification.getUser(),
+                "Yêu cầu nộp lại chứng từ: " + request.rejectionReason().trim());
 
         return sellerVerificationMapper.toResponse(saved);
     }
@@ -434,6 +646,7 @@ public class SellerVerificationServiceImpl implements SellerVerificationService 
                         verification.setReviewedAt(Instant.now());
                         verification.setRejectionReason(null);
                         roleAssignmentService.grantRole(user.getId(), RoleCode.SELLER);
+                        onboarding.savePickupAfterApproval(user.getId());
                         recordEvent(verification, VerificationEventType.SYSTEM_APPROVED,
                                 SellerVerificationStatus.EKYC_PENDING, SellerVerificationStatus.APPROVED,
                                 ReasonCode.NONE, "SYSTEM", null, "Hệ thống tự động phê duyệt hồ sơ người bán");
@@ -447,6 +660,7 @@ public class SellerVerificationServiceImpl implements SellerVerificationService 
                                 ? riskResult.reasonCodes().get(0)
                                 : ReasonCode.MANUAL_REVIEW_REQUIRED;
                         verification.setReasonCode(primaryReason);
+                        verification.setRejectionReason(riskResult.summary());
                         recordEvent(verification, VerificationEventType.RISK_REVIEW_REQUIRED,
                                 SellerVerificationStatus.EKYC_PENDING, SellerVerificationStatus.NEEDS_REVIEW,
                                 primaryReason, "SYSTEM", null, "Hồ sơ cần quản trị viên xem xét do rủi ro: " + riskResult.summary());
@@ -511,6 +725,7 @@ public class SellerVerificationServiceImpl implements SellerVerificationService 
                     log.info("CASE 6: Uncertain eKYC requiring Admin review for user: {}, reason: {}",
                             user.getId(), ekycResult.reasonCode());
                     verification.transitionTo(SellerVerificationStatus.NEEDS_REVIEW);
+                    verification.setRejectionReason(ekycResult.userMessage());
                     recordEvent(verification, VerificationEventType.RISK_REVIEW_REQUIRED,
                             SellerVerificationStatus.EKYC_PENDING, SellerVerificationStatus.NEEDS_REVIEW,
                             ekycResult.reasonCode(), "SYSTEM", null,
@@ -523,14 +738,19 @@ public class SellerVerificationServiceImpl implements SellerVerificationService 
                         user.getId());
                 boolean isRecoverable = ekycResult.reasonCode() != ReasonCode.PROVIDER_REQUEST_REJECTED
                         && ekycResult.reasonCode() != ReasonCode.PROVIDER_AUTH_FAILED;
+                verification.setRejectionReason(ekycResult.userMessage());
                 verification.setNextRetryAt(isRecoverable && verification.getRecoveryAttempts() < recoveryProperties.maxAttempts()
                         ? Instant.now().plusMillis(recoveryProperties.delayMs()) : null);
+                String providerDetailNote = ekycResult.userMessage() != null && !ekycResult.userMessage().isBlank()
+                        ? " Chi tiết: " + ekycResult.userMessage()
+                        : "";
                 recordEvent(verification, VerificationEventType.EKYC_STARTED,
                         SellerVerificationStatus.EKYC_PENDING, SellerVerificationStatus.EKYC_PENDING,
                         ekycResult.reasonCode(), "SYSTEM", null,
-                        isRecoverable
+                        (isRecoverable
                                 ? "Cổng eKYC gián đoạn hoặc quá thời gian phản hồi. Giữ trạng thái EKYC_PENDING để tự động phục hồi."
-                                : "Cổng eKYC từ chối yêu cầu (" + ekycResult.reasonCode() + "). Không tự động phục hồi.");
+                                : "Cổng eKYC từ chối yêu cầu (" + ekycResult.reasonCode() + "). Không tự động phục hồi.")
+                                + providerDetailNote);
             }
             case NOT_STARTED, PENDING -> {
                 log.debug("Verification state pending/not-started");

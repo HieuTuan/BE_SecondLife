@@ -1,23 +1,27 @@
 package com.secondlife.secondlife.service;
 
-import com.secondlife.secondlife.dto.rbac.CreatePermissionRequest;
-import com.secondlife.secondlife.dto.rbac.ReplaceRolePermissionsRequest;
-import com.secondlife.secondlife.dto.rbac.UpdatePermissionRequest;
+import com.secondlife.secondlife.dto.request.CreatePermissionRequest;
+import com.secondlife.secondlife.dto.request.ReplaceRolePermissionsRequest;
+import com.secondlife.secondlife.dto.request.UpdatePermissionRequest;
 import com.secondlife.secondlife.entity.Permission;
 import com.secondlife.secondlife.entity.Role;
 import com.secondlife.secondlife.entity.RolePermissionAudit;
 import com.secondlife.secondlife.exception.BadRequestException;
 import com.secondlife.secondlife.exception.ConflictException;
 import com.secondlife.secondlife.exception.NotFoundException;
+import com.secondlife.secondlife.mapper.RbacMapper;
 import com.secondlife.secondlife.repository.PermissionRepository;
 import com.secondlife.secondlife.repository.RolePermissionAuditRepository;
 import com.secondlife.secondlife.repository.RoleRepository;
+import com.secondlife.secondlife.security.userdetails.UserPrincipalCache;
 import com.secondlife.secondlife.service.impl.AdminRbacServiceImpl;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import com.secondlife.secondlife.mapper.MapperTestSupport;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
+import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.dao.DataIntegrityViolationException;
 
@@ -32,9 +36,13 @@ import static org.mockito.Mockito.*;
 
 @ExtendWith(MockitoExtension.class)
 class AdminRbacServiceTest {
+    @Spy
+    private RbacMapper rbacMapper = MapperTestSupport.mapper(RbacMapper.class);
+
     @Mock private PermissionRepository permissionRepository;
     @Mock private RoleRepository roleRepository;
     @Mock private RolePermissionAuditRepository auditRepository;
+    @Mock private UserPrincipalCache userPrincipalCache;
     @InjectMocks private AdminRbacServiceImpl service;
 
     @Test
@@ -135,11 +143,14 @@ class AdminRbacServiceTest {
         var granted = service.replaceRolePermissions(admin, "STAFF",
                 new ReplaceRolePermissionsRequest(Set.of(), Set.of(permission.getCode())));
         assertEquals(Set.of("REPORT_EXPORT"), granted.permissionCodes());
+        assertEquals(1, role.getPermissionsVersion());
         assertThrows(ConflictException.class, () -> service.replaceRolePermissions(admin, "STAFF",
                 new ReplaceRolePermissionsRequest(Set.of(), Set.of(permission.getCode()))));
         var revoked = service.replaceRolePermissions(admin, "STAFF",
                 new ReplaceRolePermissionsRequest(Set.of(permission.getCode()), Set.of()));
         assertTrue(revoked.permissionCodes().isEmpty());
+        assertEquals(2, role.getPermissionsVersion());
+        verify(userPrincipalCache, times(2)).clearAfterCommit();
 
         ArgumentCaptor<RolePermissionAudit> audits = ArgumentCaptor.forClass(RolePermissionAudit.class);
         verify(auditRepository, times(2)).save(audits.capture());

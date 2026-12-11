@@ -2,7 +2,6 @@ package com.secondlife.secondlife.service;
 
 import com.secondlife.secondlife.dto.response.TokenResponse;
 import com.secondlife.secondlife.entity.User;
-
 import java.util.UUID;
 
 public interface TokenService {
@@ -24,4 +23,6 @@ public interface TokenService {
     String createPasswordResetOtp(User user);
 
     User verifyAndConsumePasswordResetOtp(String email, String rawOtp);
+
+    int cleanupExpiredAndRevokedTokens();
 }

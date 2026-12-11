@@ -1,5 +1,7 @@
 package com.secondlife.secondlife.health;
 
+import com.secondlife.secondlife.controller.HealthController;
+
 import com.secondlife.secondlife.exception.GlobalExceptionHandler;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.web.servlet.MockMvc;
@@ -17,7 +19,7 @@ class HealthControllerTest {
 
     @Test
     void healthReturnsStandardSuccessEnvelope() throws Exception {
-        mockMvc.perform(get("/api/health"))
+        mockMvc.perform(get("/api/v1/health"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.success").value(true))
                 .andExpect(jsonPath("$.data.status").value("UP"))

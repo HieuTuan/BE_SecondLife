@@ -1,35 +1,50 @@
 package com.secondlife.secondlife.service.impl;
 
-import com.secondlife.secondlife.dto.GoogleUserInfo;
-import com.secondlife.secondlife.dto.request.*;
+import com.secondlife.secondlife.dto.response.GoogleUserInfo;
+import com.secondlife.secondlife.dto.request.ForgotPasswordRequest;
+import com.secondlife.secondlife.dto.request.GoogleLoginRequest;
+import com.secondlife.secondlife.dto.request.LoginRequest;
+import com.secondlife.secondlife.dto.request.RefreshTokenRequest;
+import com.secondlife.secondlife.dto.request.RegisterRequest;
+import com.secondlife.secondlife.dto.request.ResendVerificationRequest;
+import com.secondlife.secondlife.dto.request.ResetPasswordRequest;
+import com.secondlife.secondlife.dto.request.VerifyEmailRequest;
 import com.secondlife.secondlife.dto.response.AuthResponse;
 import com.secondlife.secondlife.dto.response.TokenResponse;
 import com.secondlife.secondlife.dto.response.UserSummaryResponse;
+import com.secondlife.secondlife.entity.PolicyVersion;
 import com.secondlife.secondlife.entity.Role;
 import com.secondlife.secondlife.entity.User;
 import com.secondlife.secondlife.entity.UserProfile;
 import com.secondlife.secondlife.enums.AccountStatus;
+import com.secondlife.secondlife.enums.PolicyAcceptanceContext;
+import com.secondlife.secondlife.enums.PolicyAcceptanceSource;
+import com.secondlife.secondlife.enums.PolicyType;
 import com.secondlife.secondlife.enums.RoleCode;
 import com.secondlife.secondlife.exception.BadRequestException;
 import com.secondlife.secondlife.exception.ConflictException;
 import com.secondlife.secondlife.exception.ForbiddenException;
-import com.secondlife.secondlife.exception.NotFoundException;
 import com.secondlife.secondlife.mapper.UserMapper;
 import com.secondlife.secondlife.repository.RoleRepository;
 import com.secondlife.secondlife.repository.UserRepository;
 import com.secondlife.secondlife.service.AuthService;
 import com.secondlife.secondlife.service.GoogleAuthService;
 import com.secondlife.secondlife.service.NotificationService;
+import com.secondlife.secondlife.service.PolicyService;
 import com.secondlife.secondlife.service.TokenService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.security.authentication.AuthenticationManager;
+import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.AuthenticationException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
+import java.nio.charset.StandardCharsets;
+import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
 
@@ -37,6 +52,9 @@ import java.util.UUID;
 @Service
 @RequiredArgsConstructor
 public class AuthServiceImpl implements AuthService {
+
+    private static final String INVALID_LOGIN_MESSAGE = "Invalid email or password";
+    private static final int BCRYPT_MAX_PASSWORD_BYTES = 72;
 
     private final UserRepository userRepository;
     private final RoleRepository roleRepository;
@@ -46,10 +64,18 @@ public class AuthServiceImpl implements AuthService {
     private final NotificationService notificationService;
     private final UserMapper userMapper;
     private final GoogleAuthService googleAuthService;
+    private final PolicyService policyService;
 
     @Override
     @Transactional
     public AuthResponse register(RegisterRequest request) {
+        PolicyVersion activePolicy = policyService.validateExplicitAcceptance(
+                request.acceptTerms(),
+                request.acceptedPolicyVersionId(),
+                PolicyType.TERMS_OF_SERVICE
+        );
+        PolicyAcceptanceSource source = PolicyAcceptanceSource.fromNullable(request.acceptanceSource());
+
         String normalizedEmail = request.email().trim().toLowerCase();
 
         if (userRepository.existsByEmailIgnoreCase(normalizedEmail)) {
@@ -64,10 +90,12 @@ public class AuthServiceImpl implements AuthService {
 
         UserProfile profile = new UserProfile(user, request.fullName().trim(),
                 request.phone() != null ? request.phone().trim() : null, null);
+        profile.setGender(request.gender());
         user.setProfile(profile);
         user.addRole(buyerRole);
 
         User savedUser = userRepository.save(user);
+        policyService.recordAcceptance(savedUser, activePolicy, source, PolicyAcceptanceContext.REGISTER);
 
         // Create email verification OTP & send async/gracefully via NotificationService
         String verificationOtp = tokenService.createEmailVerificationOtp(savedUser);
@@ -92,24 +120,38 @@ public class AuthServiceImpl implements AuthService {
     @Override
     @Transactional
     public AuthResponse login(LoginRequest request) {
-        String normalizedEmail = request.email().trim().toLowerCase();
-
-        authenticationManager.authenticate(
-                new UsernamePasswordAuthenticationToken(normalizedEmail, request.password())
+        PolicyVersion activePolicy = policyService.validateExplicitAcceptance(
+                request.acceptTerms(),
+                request.acceptedPolicyVersionId(),
+                PolicyType.TERMS_OF_SERVICE
         );
+        PolicyAcceptanceSource source = PolicyAcceptanceSource.fromNullable(request.acceptanceSource());
+
+        String normalizedEmail = request.email().trim().toLowerCase(Locale.ROOT);
+
+        // BCrypt's limit is measured in UTF-8 bytes, not Java character count.
+        if (request.password().getBytes(StandardCharsets.UTF_8).length > BCRYPT_MAX_PASSWORD_BYTES) {
+            throw new BadCredentialsException(INVALID_LOGIN_MESSAGE);
+        }
+        try {
+            authenticationManager.authenticate(
+                    new UsernamePasswordAuthenticationToken(normalizedEmail, request.password())
+            );
+        } catch (AuthenticationException ex) {
+            // Keep unknown users, incorrect passwords and account-status failures indistinguishable.
+            throw new BadCredentialsException(INVALID_LOGIN_MESSAGE, ex);
+        }
 
         User user = userRepository.findByEmailWithAuthoritiesIgnoreCase(normalizedEmail)
-                .orElseThrow(() -> new NotFoundException("User not found: " + request.email()));
+                .orElseThrow(() -> new BadCredentialsException(INVALID_LOGIN_MESSAGE));
 
-        if (user.getAccountStatus() == AccountStatus.LOCKED) {
-            throw new ForbiddenException("Account is locked. Please contact support.");
-        }
-        if (user.getAccountStatus() == AccountStatus.DISABLED) {
-            throw new ForbiddenException("Account is disabled. Please contact support.");
+        if (user.getAccountStatus() != AccountStatus.ACTIVE) {
+            throw new BadCredentialsException(INVALID_LOGIN_MESSAGE);
         }
 
         user.setLastLoginAt(Instant.now());
         userRepository.save(user);
+        policyService.recordAcceptance(user, activePolicy, source, PolicyAcceptanceContext.LOGIN);
 
         TokenResponse tokenPair = tokenService.generateTokenPair(user);
         UserSummaryResponse summary = userMapper.toSummaryResponse(user);
@@ -191,10 +233,18 @@ public class AuthServiceImpl implements AuthService {
     @Override
     @Transactional
     public AuthResponse loginWithGoogle(GoogleLoginRequest request) {
+        PolicyVersion activePolicy = policyService.validateExplicitAcceptance(
+                request.acceptTerms(),
+                request.acceptedPolicyVersionId(),
+                PolicyType.TERMS_OF_SERVICE
+        );
+        PolicyAcceptanceSource source = PolicyAcceptanceSource.fromNullable(request.acceptanceSource());
+
         GoogleUserInfo googleUser = googleAuthService.verifyToken(request.idToken());
-        String normalizedEmail = googleUser.email().trim().toLowerCase();
+        String normalizedEmail = googleUser.email().trim().toLowerCase(java.util.Locale.ROOT);
 
         User user = userRepository.findByEmailWithAuthoritiesIgnoreCase(normalizedEmail).orElse(null);
+        boolean isNewUser = (user == null);
 
         if (user == null) {
             // First time login with Google -> auto-register as BUYER
@@ -240,6 +290,12 @@ public class AuthServiceImpl implements AuthService {
 
         user.setLastLoginAt(Instant.now());
         User savedUser = userRepository.save(user);
+        policyService.recordAcceptance(
+                savedUser,
+                activePolicy,
+                source,
+                isNewUser ? PolicyAcceptanceContext.REGISTER : PolicyAcceptanceContext.GOOGLE_LOGIN
+        );
 
         TokenResponse tokenPair = tokenService.generateTokenPair(savedUser);
         UserSummaryResponse summary = userMapper.toSummaryResponse(savedUser);

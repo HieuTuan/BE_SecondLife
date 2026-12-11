@@ -1,13 +1,14 @@
 package com.secondlife.secondlife.dto.response;
 
-import lombok.AllArgsConstructor;
-import lombok.Data;
-
 import java.math.BigDecimal;
 
-@Data
-@AllArgsConstructor
-public class PostFinalizeResponse {
-    private String description;
-    private BigDecimal suggestedPrice;
+public record PostFinalizeResponse(
+    String title,
+    String description,
+    BigDecimal suggestedPrice
+) {
+    public PostFinalizeResponse(String description, BigDecimal suggestedPrice) {
+        this(null, description, suggestedPrice);
+    }
 }
+

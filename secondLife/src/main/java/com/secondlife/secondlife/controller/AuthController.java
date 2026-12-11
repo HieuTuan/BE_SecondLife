@@ -1,7 +1,16 @@
 package com.secondlife.secondlife.controller;
 
 import com.secondlife.secondlife.common.ApiResponse;
-import com.secondlife.secondlife.dto.request.*;
+import com.secondlife.secondlife.common.ErrorResponse;
+import com.secondlife.secondlife.dto.request.ChangePasswordRequest;
+import com.secondlife.secondlife.dto.request.ForgotPasswordRequest;
+import com.secondlife.secondlife.dto.request.GoogleLoginRequest;
+import com.secondlife.secondlife.dto.request.LoginRequest;
+import com.secondlife.secondlife.dto.request.RefreshTokenRequest;
+import com.secondlife.secondlife.dto.request.RegisterRequest;
+import com.secondlife.secondlife.dto.request.ResendVerificationRequest;
+import com.secondlife.secondlife.dto.request.ResetPasswordRequest;
+import com.secondlife.secondlife.dto.request.VerifyEmailRequest;
 import com.secondlife.secondlife.dto.response.AuthResponse;
 import com.secondlife.secondlife.dto.response.TokenResponse;
 import com.secondlife.secondlife.service.AuthService;
@@ -9,6 +18,9 @@ import com.secondlife.secondlife.service.UserService;
 import com.secondlife.secondlife.security.CurrentUserProvider;
 import com.secondlife.secondlife.security.userdetails.CustomUserDetails;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.media.Schema;
+import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -16,7 +28,10 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
-import org.springframework.web.bind.annotation.*;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
 
 @RestController
 @RequestMapping("/api/auth")
@@ -37,7 +52,15 @@ public class AuthController {
     }
 
     @PostMapping("/login")
-    @Operation(summary = "Authenticate with email and password")
+    @Operation(summary = "Authenticate with email and password",
+            description = "Returns tokens and user DTO on success. All credential/account-status failures return the same 401 response.")
+    @ApiResponses({
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "Login successful"),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "400", description = "Invalid email/password format or JSON type",
+                    content = @Content(schema = @Schema(implementation = ErrorResponse.class))),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "401", description = "Invalid email or password",
+                    content = @Content(schema = @Schema(implementation = ErrorResponse.class)))
+    })
     public ResponseEntity<ApiResponse<AuthResponse>> login(@Valid @RequestBody LoginRequest request) {
         AuthResponse response = authService.login(request);
         return ResponseEntity.ok(ApiResponse.success("Login successful", response));

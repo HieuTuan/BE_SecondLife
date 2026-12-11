@@ -59,7 +59,7 @@ class AdminUserRolesIntegrationTest {
             mvc.perform(get(path).header("Authorization", bearer(unauthorized))).andExpect(status().isForbidden());
             mvc.perform(put(path).header("Authorization", bearer(unauthorized)).contentType(MediaType.APPLICATION_JSON)
                     .content(roleBody(Set.of("BUYER"), Set.of("ADMIN")))).andExpect(status().isForbidden());
-            mvc.perform(put("/api/admin/roles/STAFF/permissions").header("Authorization", bearer(unauthorized))
+            mvc.perform(put("/api/v1/admin/roles/STAFF/permissions").header("Authorization", bearer(unauthorized))
                     .contentType(MediaType.APPLICATION_JSON).content("{\"expectedPermissionCodes\":[],\"permissionCodes\":[]}"))
                     .andExpect(status().isForbidden());
         }
@@ -78,12 +78,12 @@ class AdminUserRolesIntegrationTest {
         mvc.perform(put(path).header("Authorization", adminBearer).contentType(MediaType.APPLICATION_JSON)
                         .content(roleBody(Set.of("BUYER"), Set.of("BUYER", "STAFF"))))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.roleCodes.length()").value(2));
-        mvc.perform(get("/api/users/me").header("Authorization", oldBearer)).andExpect(status().isUnauthorized());
+        mvc.perform(get("/api/v1/users/me").header("Authorization", oldBearer)).andExpect(status().isUnauthorized());
         mvc.perform(post("/api/auth/refresh").contentType(MediaType.APPLICATION_JSON)
                 .content(json.writeValueAsString(Map.of("refreshToken", refresh)))).andExpect(status().isUnauthorized());
         String newBearer = login(buyer);
         mvc.perform(get("/api/v1/admin/users").header("Authorization", newBearer)).andExpect(status().isOk());
-        mvc.perform(get("/api/users/me").header("Authorization", newBearer)).andExpect(status().isOk())
+        mvc.perform(get("/api/v1/users/me").header("Authorization", newBearer)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.permissions[?(@ == 'SELLER_VERIFICATION_SUBMIT')]").exists())
                 .andExpect(jsonPath("$.data.permissions[?(@ == 'USER_READ_ANY')]").exists());
         mvc.perform(put(path).header("Authorization", adminBearer).contentType(MediaType.APPLICATION_JSON)
@@ -135,7 +135,7 @@ class AdminUserRolesIntegrationTest {
         String auth = bearer(buyer);
         buyer.setAccountStatus(AccountStatus.PENDING_VERIFICATION);
         users.saveAndFlush(buyer);
-        mvc.perform(get("/api/users/me").header("Authorization", auth)).andExpect(status().isUnauthorized());
+        mvc.perform(get("/api/v1/users/me").header("Authorization", auth)).andExpect(status().isUnauthorized());
     }
 
     @Test void adminCanGrantAdminRoleAndOnlyNewlyAuthenticatedSessionCanUseIt() throws Exception {
@@ -144,8 +144,8 @@ class AdminUserRolesIntegrationTest {
         mvc.perform(put("/api/v1/admin/users/{id}/roles", buyer.getId()).header("Authorization", bearer(admin))
                 .contentType(MediaType.APPLICATION_JSON).content(roleBody(Set.of("BUYER"), Set.of("BUYER", "ADMIN"))))
                 .andExpect(status().isOk());
-        mvc.perform(get("/api/admin/permissions").header("Authorization", old)).andExpect(status().isUnauthorized());
-        mvc.perform(get("/api/admin/permissions").header("Authorization", login(buyer))).andExpect(status().isOk());
+        mvc.perform(get("/api/v1/admin/permissions").header("Authorization", old)).andExpect(status().isUnauthorized());
+        mvc.perform(get("/api/v1/admin/permissions").header("Authorization", login(buyer))).andExpect(status().isOk());
     }
 
     @Test void chatRejectsOtherUsersSessionAndForgedPostAssociationBeforeReadingHistoryOrCallingAi() throws Exception {
@@ -168,6 +168,7 @@ class AdminUserRolesIntegrationTest {
         Post post = new Post(); post.setId(UUID.randomUUID()); post.setUser(victim);
         AiChatSession forged = new AiChatSession(); forged.setId(UUID.randomUUID()); forged.setUser(seller); forged.setPostId(post.getId());
         when(posts.findById(post.getId())).thenReturn(Optional.of(post));
+        when(posts.findByIdForUpdate(post.getId())).thenReturn(Optional.of(post));
         when(sessions.findById(forged.getId())).thenReturn(Optional.of(forged));
         mvc.perform(post("/api/v1/posts/finalize-chat/{id}", forged.getId()).header("Authorization", bearer(seller)))
                 .andExpect(status().isForbidden());
@@ -185,7 +186,8 @@ class AdminUserRolesIntegrationTest {
         mvc.perform(get("/api/v1/inspector/orders/all").header("Authorization", bearer(inspector))).andExpect(status().isForbidden());
         mvc.perform(get("/api/v1/inspector/orders").header("Authorization", bearer(center))).andExpect(status().isForbidden());
         InspectionOrder order = new InspectionOrder(); order.setId(UUID.randomUUID()); order.setInspector(other);
-        when(orders.findById(order.getId())).thenReturn(Optional.of(order));
+        when(orders.findOwnerId(order.getId())).thenReturn(Optional.of(other.getId()));
+        when(orders.findByIdForUpdate(order.getId())).thenReturn(Optional.of(order));
         mvc.perform(post("/api/v1/inspector/orders/{id}/result", order.getId()).header("Authorization", bearer(inspector))
                 .contentType(MediaType.APPLICATION_JSON).content("{\"status\":\"FAILED\",\"note\":\"invalid\"}"))
                 .andExpect(status().isForbidden());

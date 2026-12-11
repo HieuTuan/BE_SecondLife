@@ -1,23 +1,27 @@
 package com.secondlife.secondlife.service.impl;
 
 import com.secondlife.secondlife.common.PageResponse;
-import com.secondlife.secondlife.dto.credit.*;
+import com.secondlife.secondlife.dto.request.CreateCreditPurchaseRequest;
+import com.secondlife.secondlife.dto.response.CreditLedgerResponse;
+import com.secondlife.secondlife.dto.response.CreditPurchaseResponse;
+import com.secondlife.secondlife.dto.response.CreditQuoteResponse;
 import com.secondlife.secondlife.entity.CreditLedgerEntry;
 import com.secondlife.secondlife.entity.CreditPurchase;
-import com.secondlife.secondlife.entity.PaymentIntent;
+import com.secondlife.secondlife.enums.WalletTransactionReferenceType;
 import com.secondlife.secondlife.enums.CreditPurchaseStatus;
+import com.secondlife.secondlife.enums.CreditType;
 import com.secondlife.secondlife.exception.BadRequestException;
-import com.secondlife.secondlife.exception.ConflictException;
+import com.secondlife.secondlife.mapper.CreditMapper;
+import com.secondlife.secondlife.repository.CreditBalanceRepository;
 import com.secondlife.secondlife.repository.CreditLedgerRepository;
 import com.secondlife.secondlife.repository.CreditPurchaseRepository;
-import com.secondlife.secondlife.repository.PaymentIntentRepository;
 import com.secondlife.secondlife.service.CreditPricingService;
 import com.secondlife.secondlife.service.CreditPurchaseService;
-import com.secondlife.secondlife.service.payment.PaymentIntentRequest;
-import com.secondlife.secondlife.service.payment.PaymentIntentResult;
-import com.secondlife.secondlife.service.payment.PaymentProvider;
-import com.secondlife.secondlife.service.payment.PaymentStatus;
+import com.secondlife.secondlife.service.SystemWalletService;
+import com.secondlife.secondlife.service.WalletService;
+
 import lombok.RequiredArgsConstructor;
+
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -29,98 +33,94 @@ import java.util.UUID;
 @Service
 @RequiredArgsConstructor
 public class CreditPurchaseServiceImpl implements CreditPurchaseService {
+
     private final CreditPricingService pricingService;
     private final CreditPurchaseRepository purchaseRepository;
-    private final PaymentIntentRepository intentRepository;
     private final CreditLedgerRepository ledgerRepository;
-    private final PaymentProvider paymentProvider;
+    private final WalletService walletService;
+    private final SystemWalletService systemWalletService;
+    private final CreditBalanceRepository balanceRepository;
+    private final CreditMapper creditMapper;
 
     @Override
     @Transactional
     public CreditPurchaseResponse createPurchase(UUID sellerId, CreateCreditPurchaseRequest request) {
         if (sellerId == null || request == null || request.listingQuantity() == null
-                || request.valuationQuantity() == null) {
+                || request.valuationQuantity() == null || request.aiChatQuantity() == null) {
             throw new BadRequestException("Credit purchase quantities are required");
         }
-        CreditQuoteResponse quote = pricingService.quote(request.listingQuantity(), request.valuationQuantity());
+        CreditQuoteResponse quote = pricingService.quote(request.listingQuantity(), request.valuationQuantity(), request.aiChatQuantity());
         if (quote.finalFee().compareTo(BigDecimal.ZERO) <= 0
                 || !fitsMoneyColumn(quote.subtotal())
-                || !fitsMoneyColumn(quote.discountAmount())
                 || !fitsMoneyColumn(quote.finalFee())) {
             throw new BadRequestException("Credit purchase amount is invalid");
         }
+
+        // Follow the system wallet lock order used by order, inspection, and package purchases.
+        systemWalletService.lockForCreditPurchase();
 
         CreditPurchase purchase = new CreditPurchase();
         purchase.setUserId(sellerId);
         purchase.setListingQuantity(quote.listingQuantity());
         purchase.setValuationQuantity(quote.valuationQuantity());
+        purchase.setAiChatQuantity(quote.aiChatQuantity());
         purchase.setListingUnitPrice(quote.listingUnitPrice());
         purchase.setValuationUnitPrice(quote.valuationUnitPrice());
-        purchase.setDiscountTierId(quote.discountTierId());
-        purchase.setDiscountMinQuantity(quote.discountMinQuantity());
-        purchase.setDiscountMaxQuantity(quote.discountMaxQuantity());
-        purchase.setDiscountRate(quote.discountRate());
+        purchase.setAiChatUnitPrice(quote.aiChatUnitPrice());
         purchase.setSubtotal(quote.subtotal());
-        purchase.setDiscountAmount(quote.discountAmount());
         purchase.setFinalFee(quote.finalFee());
         purchase.setCurrency(quote.currency());
-        purchase.setStatus(CreditPurchaseStatus.PAYMENT_PENDING);
+        purchase.setStatus(CreditPurchaseStatus.PAID);
+        purchase.setDiscountMinQuantity(0);
+        purchase.setDiscountRate(BigDecimal.ZERO);
+        purchase.setDiscountAmount(BigDecimal.ZERO);
         purchase.setCreatedAt(Instant.now());
+        purchase.setPaidAt(Instant.now());
         purchaseRepository.saveAndFlush(purchase);
 
-        PaymentIntentResult result = paymentProvider.createIntent(
-                new PaymentIntentRequest(purchase.getId(), quote.finalFee(), quote.currency()));
-        if (result == null || !paymentProvider.providerName().equals(result.provider())
-                || result.provider() == null || result.provider().length() > 30
-                || result.providerIntentId() == null || result.providerIntentId().isBlank()
-                || result.providerIntentId().length() > 150 || result.status() != PaymentStatus.PENDING
-                || result.amount() == null || result.amount().compareTo(quote.finalFee()) != 0
-                || !quote.currency().equals(result.currency())) {
-            throw new ConflictException("Payment provider returned an invalid intent");
-        }
-        PaymentIntent intent = new PaymentIntent();
-        intent.setPurchaseId(purchase.getId());
-        intent.setProvider(result.provider());
-        intent.setProviderIntentId(result.providerIntentId());
-        intent.setAmount(result.amount());
-        intent.setCurrency(result.currency());
-        intent.setStatus(PaymentStatus.PENDING);
-        intent.setCreatedAt(Instant.now());
-        intentRepository.save(intent);
-        return toResponse(purchase, intent);
+        // Deduct from wallet directly
+        walletService.processPayment(sellerId, quote.finalFee(), purchase.getId(),
+                WalletTransactionReferenceType.CREDIT_PURCHASE);
+
+        // Grant credits directly since payment is completed
+        grant(purchase, CreditType.LISTING, purchase.getListingQuantity());
+        grant(purchase, CreditType.VALUATION, purchase.getValuationQuantity());
+        grant(purchase, CreditType.AI_CHAT, purchase.getAiChatQuantity());
+
+        // Recognize credit purchase revenue in SystemWallet
+        systemWalletService.recordCreditPurchaseRevenue(purchase);
+
+        return creditMapper.toPurchaseResponse(purchase);
+    }
+
+    private void grant(CreditPurchase purchase, CreditType type, int quantity) {
+        if (quantity <= 0) return;
+        long balanceAfter = balanceRepository.grant(purchase.getUserId(), type, quantity);
+
+        CreditLedgerEntry entry = new CreditLedgerEntry();
+        entry.setUserId(purchase.getUserId());
+        entry.setCreditType(type);
+        entry.setPurchaseId(purchase.getId());
+        entry.setEntryType("GRANT");
+        entry.setQuantityDelta(quantity);
+        entry.setBalanceAfter(balanceAfter);
+        entry.setIdempotencyKey("PURCHASE:" + purchase.getId() + ":" + type.name());
+        entry.setCreatedAt(Instant.now());
+        ledgerRepository.save(entry);
     }
 
     @Override
     @Transactional(readOnly = true)
     public PageResponse<CreditPurchaseResponse> getPurchases(UUID sellerId, Pageable pageable) {
-        return PageResponse.from(purchaseRepository.findByUserIdOrderByCreatedAtDesc(sellerId, pageable)
-                .map(purchase -> toResponse(purchase,
-                        intentRepository.findByPurchaseId(purchase.getId()).orElse(null))));
+        var page = purchaseRepository.findByUserIdOrderByCreatedAtDesc(sellerId, pageable);
+        return PageResponse.from(page.map(creditMapper::toPurchaseResponse));
     }
 
     @Override
     @Transactional(readOnly = true)
     public PageResponse<CreditLedgerResponse> getLedger(UUID sellerId, Pageable pageable) {
         return PageResponse.from(ledgerRepository.findByUserIdOrderByCreatedAtDesc(sellerId, pageable)
-                .map(this::toLedgerResponse));
-    }
-
-    private CreditPurchaseResponse toResponse(CreditPurchase purchase, PaymentIntent intent) {
-        CreditQuoteResponse snapshot = new CreditQuoteResponse(purchase.getListingQuantity(),
-                purchase.getValuationQuantity(), purchase.getListingUnitPrice(),
-                purchase.getValuationUnitPrice(), purchase.getDiscountTierId(),
-                purchase.getDiscountMinQuantity(), purchase.getDiscountMaxQuantity(),
-                purchase.getDiscountRate(), purchase.getSubtotal(), purchase.getDiscountAmount(),
-                purchase.getFinalFee(), purchase.getCurrency());
-        return new CreditPurchaseResponse(purchase.getId(), purchase.getStatus(), snapshot,
-                intent == null ? null : intent.getId(), intent == null ? null : intent.getProvider(),
-                intent == null ? null : intent.getProviderIntentId(),
-                intent == null ? null : intent.getStatus(), purchase.getCreatedAt(), purchase.getPaidAt());
-    }
-
-    private CreditLedgerResponse toLedgerResponse(CreditLedgerEntry entry) {
-        return new CreditLedgerResponse(entry.getId(), entry.getCreditType(), entry.getPurchaseId(),
-                entry.getEntryType(), entry.getQuantityDelta(), entry.getBalanceAfter(), entry.getCreatedAt());
+                .map(creditMapper::toLedgerResponse));
     }
 
     private boolean fitsMoneyColumn(BigDecimal value) {

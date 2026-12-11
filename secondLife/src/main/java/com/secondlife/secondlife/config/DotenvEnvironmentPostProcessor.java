@@ -58,11 +58,11 @@ public class DotenvEnvironmentPostProcessor implements EnvironmentPostProcessor 
                 }
             }
         } catch (IOException e) {
-            System.err.println("Notice: Could not read .env file: " + e.getMessage());
+            throw new IllegalStateException("Cannot read local environment configuration", e);
         }
 
         if (!envMap.isEmpty()) {
-            environment.getPropertySources().addAfter("systemEnvironment", new MapPropertySource(PROPERTY_SOURCE_NAME, envMap));
+            environment.getPropertySources().addBefore("systemEnvironment", new MapPropertySource(PROPERTY_SOURCE_NAME, envMap));
         }
     }
 
@@ -70,7 +70,10 @@ public class DotenvEnvironmentPostProcessor implements EnvironmentPostProcessor 
         Path[] searchPaths = new Path[]{
                 Paths.get(".env"),
                 Paths.get(System.getProperty("user.dir", "."), ".env"),
-                Paths.get("..", ".env")
+                Paths.get("secondLife", ".env"),
+                Paths.get(System.getProperty("user.dir", "."), "secondLife", ".env"),
+                Paths.get("..", ".env"),
+                Paths.get("..", "secondLife", ".env")
         };
 
         for (Path p : searchPaths) {

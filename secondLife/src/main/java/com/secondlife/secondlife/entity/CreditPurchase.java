@@ -1,7 +1,17 @@
 package com.secondlife.secondlife.entity;
 
 import com.secondlife.secondlife.enums.CreditPurchaseStatus;
-import jakarta.persistence.*;
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
+import jakarta.persistence.FetchType;
+import jakarta.persistence.GeneratedValue;
+import jakarta.persistence.GenerationType;
+import jakarta.persistence.Id;
+import jakarta.persistence.JoinColumn;
+import jakarta.persistence.ManyToOne;
+import jakarta.persistence.Table;
 import lombok.Getter;
 import lombok.Setter;
 
@@ -21,6 +31,10 @@ public class CreditPurchase {
     @Column(name = "user_id", nullable = false)
     private UUID userId;
 
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "user_id", insertable = false, updatable = false)
+    private User user;
+
     @Column(name = "listing_quantity", nullable = false)
     private int listingQuantity;
 
@@ -33,9 +47,13 @@ public class CreditPurchase {
     @Column(name = "valuation_unit_price", nullable = false, precision = 19, scale = 2)
     private BigDecimal valuationUnitPrice;
 
-    @Column(name = "discount_tier_id")
-    private UUID discountTierId;
+    @Column(name = "ai_chat_quantity", nullable = false)
+    private int aiChatQuantity = 0;
 
+    @Column(name = "ai_chat_unit_price", nullable = false, precision = 19, scale = 2)
+    private BigDecimal aiChatUnitPrice = BigDecimal.ZERO;
+
+    // Legacy snapshot columns are retained for old purchases; new purchases have no discount.
     @Column(name = "discount_min_quantity", nullable = false)
     private int discountMinQuantity;
 
@@ -43,13 +61,13 @@ public class CreditPurchase {
     private Integer discountMaxQuantity;
 
     @Column(name = "discount_rate", nullable = false, precision = 5, scale = 4)
-    private BigDecimal discountRate;
+    private BigDecimal discountRate = BigDecimal.ZERO;
 
     @Column(nullable = false, precision = 19, scale = 2)
     private BigDecimal subtotal;
 
     @Column(name = "discount_amount", nullable = false, precision = 19, scale = 2)
-    private BigDecimal discountAmount;
+    private BigDecimal discountAmount = BigDecimal.ZERO;
 
     @Column(name = "final_fee", nullable = false, precision = 19, scale = 2)
     private BigDecimal finalFee;
