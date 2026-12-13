@@ -20,12 +20,14 @@ import com.secondlife.secondlife.dto.request.ShippingAddressRequest;
 import com.secondlife.secondlife.dto.request.ShippingQuoteRequest;
 import com.secondlife.secondlife.dto.response.InspectionCheckInCodeResponse;
 import com.secondlife.secondlife.dto.response.InspectionOrderResponse;
+import com.secondlife.secondlife.dto.response.InspectionProposalContextResponse;
 import com.secondlife.secondlife.dto.response.InspectionQuoteResponse;
 import com.secondlife.secondlife.dto.response.InspectionSealLogResponse;
 import com.secondlife.secondlife.dto.response.InspectionSealVerificationResponse;
 import com.secondlife.secondlife.dto.response.ShippingQuoteResponse;
 import com.secondlife.secondlife.entity.InspectionOrder;
 import com.secondlife.secondlife.entity.InspectionSealLog;
+import com.secondlife.secondlife.entity.Item;
 import com.secondlife.secondlife.entity.Negotiation;
 import com.secondlife.secondlife.entity.Order;
 import com.secondlife.secondlife.entity.Post;
@@ -83,6 +85,7 @@ import com.secondlife.secondlife.service.TamperSealService;
 import com.secondlife.secondlife.service.WalletService;
 
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.Page;
@@ -163,6 +166,7 @@ public class InspectionServiceImpl implements InspectionService {
             .withZone(ZoneId.of("Asia/Ho_Chi_Minh"));
 
     private final int approvalTtlHours;
+    private final int maxActiveBuyerRequests;
     private final Pattern evidencePhotoUrl;
     private final BigDecimal buyerCommitmentDepositRate;
     private final BigDecimal buyerCommitmentDepositMax;
@@ -194,7 +198,52 @@ public class InspectionServiceImpl implements InspectionService {
             InspectionCenterProfileMapper inspectionCenterProfileMapper,
             InspectionOrderMapper inspectionOrderMapper,
             InspectionSealLogMapper inspectionSealLogMapper,
+            int approvalTtlHours,
+            BigDecimal buyerCommitmentDepositRate,
+            BigDecimal buyerCommitmentDepositMax,
+            InspectionOrderChecklistService orderChecklists,
+            String cloudName) {
+        this(inspectionOrderRepository, postRepository, orderRepository, negotiationRepository,
+                shipments, inspectionShippingQuotes, userRepository, roleRepository,
+                passwordEncoder, userMapper, publication, inspectionPricingService,
+                walletService, commissions, shippingQuoteService, paidOrderService,
+                feeSettlementService, sellerReputationService, objectMapper, notificationService,
+                inspectionSealLogRepository, tamperSealService, googleChatGateway,
+                inspectionCenterProfileMapper, inspectionOrderMapper, inspectionSealLogMapper,
+                approvalTtlHours, 2, buyerCommitmentDepositRate, buyerCommitmentDepositMax,
+                orderChecklists, cloudName);
+    }
+
+    @Autowired
+    public InspectionServiceImpl(
+            InspectionOrderRepository inspectionOrderRepository,
+            PostRepository postRepository,
+            OrderRepository orderRepository,
+            NegotiationRepository negotiationRepository,
+            ShipmentRepository shipments,
+            InspectionShippingQuoteRepository inspectionShippingQuotes,
+            UserRepository userRepository,
+            RoleRepository roleRepository,
+            PasswordEncoder passwordEncoder,
+            UserMapper userMapper,
+            ListingPublicationService publication,
+            InspectionPricingService inspectionPricingService,
+            WalletService walletService,
+            CommissionService commissions,
+            ShippingQuoteService shippingQuoteService,
+            PaidOrderService paidOrderService,
+            InspectionFeeSettlementService feeSettlementService,
+            SellerReputationService sellerReputationService,
+            ObjectMapper objectMapper,
+            NotificationService notificationService,
+            InspectionSealLogRepository inspectionSealLogRepository,
+            TamperSealService tamperSealService,
+            @Qualifier("googleChatGateway") AiChatGateway googleChatGateway,
+            InspectionCenterProfileMapper inspectionCenterProfileMapper,
+            InspectionOrderMapper inspectionOrderMapper,
+            InspectionSealLogMapper inspectionSealLogMapper,
             @Value("${app.inspection.approval-ttl-hours:24}") int approvalTtlHours,
+            @Value("${app.inspection.max-active-buyer-requests:2}") int maxActiveBuyerRequests,
             @Value("${app.inspection.buyer-commitment-deposit-rate:0.00}") BigDecimal buyerCommitmentDepositRate,
             @Value("${app.inspection.buyer-commitment-deposit-max:500000}") BigDecimal buyerCommitmentDepositMax,
             InspectionOrderChecklistService orderChecklists,
@@ -229,6 +278,7 @@ public class InspectionServiceImpl implements InspectionService {
         this.inspectionOrderMapper = inspectionOrderMapper;
         this.inspectionSealLogMapper = inspectionSealLogMapper;
         this.approvalTtlHours = approvalTtlHours > 0 ? approvalTtlHours : 24;
+        this.maxActiveBuyerRequests = maxActiveBuyerRequests > 0 ? maxActiveBuyerRequests : 2;
         this.buyerCommitmentDepositRate = buyerCommitmentDepositRate != null ? buyerCommitmentDepositRate
                 : BigDecimal.ZERO;
         this.buyerCommitmentDepositMax = buyerCommitmentDepositMax != null ? buyerCommitmentDepositMax
@@ -241,6 +291,9 @@ public class InspectionServiceImpl implements InspectionService {
         if (request.orderType() == InspectionOrderType.AT_CENTER && request.inspectionShippingQuoteId() == null) {
             throw new BadRequestException("inspectionShippingQuoteId là bắt buộc; lấy báo giá Lalamove kiểm định trước khi tạo yêu cầu AT_CENTER");
         }
+        User buyer = userRepository.findByIdForRoleUpdate(buyerId)
+                .or(() -> userRepository.findById(buyerId))
+                .orElseThrow(() -> new NotFoundException("Không tìm thấy thông tin người mua"));
         Post post = postRepository.findByIdForUpdate(request.postId())
                 .orElseThrow(() -> new NotFoundException("Bài đăng không tồn tại"));
 
@@ -259,14 +312,31 @@ public class InspectionServiceImpl implements InspectionService {
             throw new ConflictException("Sản phẩm đang được hoàn từ Hub về người bán");
         }
 
+        Item postItem = post.getItem();
+        if (postItem != null && !postItem.isInspectionSupported()) {
+            throw new ConflictException("Loại sản phẩm \"" + postItem.getName()
+                    + "\" không hỗ trợ yêu cầu kiểm định kỹ thuật. Bạn có thể trao đổi và mua trực tiếp qua Escrow.");
+        }
+
         if ("RESERVED".equals(post.getStatus()) && request.negotiationId() == null) {
             throw new ConflictException("Bài đăng đang được giữ chỗ. Bạn cần có thương lượng giá hợp lệ để tiếp tục.");
         }
 
-        // Kiểm tra xem bài đăng đã có đơn kiểm định đang xử lý không
+        // Kiểm tra xem bài đăng đã có đơn kiểm định đã chốt/đang thực hiện không
         var activeInspection = inspectionOrderRepository.findActiveByPostId(post.getId());
         if (activeInspection.isPresent()) {
             throw new ConflictException("Bài đăng đã có đơn kiểm định khác đang diễn ra");
+        }
+
+        if (inspectionOrderRepository.existsPendingProposalByPostAndBuyer(post.getId(), buyerId)) {
+            throw new ConflictException("Bạn đã có yêu cầu kiểm định đang chờ phản hồi cho sản phẩm này.");
+        }
+
+        long activeBuyerRequests = inspectionOrderRepository.countActiveBuyerRequests(buyerId);
+        if (activeBuyerRequests >= maxActiveBuyerRequests) {
+            throw new ConflictException("Bạn chỉ được yêu cầu tối đa " + maxActiveBuyerRequests
+                    + " đơn kiểm định đang hoạt động cùng lúc (tính đến khi đơn hoàn tất quyết toán). Hiện bạn đang có "
+                    + activeBuyerRequests + "/" + maxActiveBuyerRequests + " đơn chưa hoàn tất.");
         }
 
         // Chỉ cho phép người mua yêu cầu tái kiểm định nếu đã quá 60 ngày kể từ lần đạt kiểm định gần nhất
@@ -285,8 +355,6 @@ public class InspectionServiceImpl implements InspectionService {
             }
         }
 
-        User buyer = userRepository.findById(buyerId)
-                .orElseThrow(() -> new NotFoundException("Không tìm thấy thông tin người mua"));
         User seller = post.getUser();
 
         Negotiation negotiation = null;
@@ -383,10 +451,7 @@ public class InspectionServiceImpl implements InspectionService {
             }
         }
 
-        // Đặt bài đăng sang trạng thái RESERVED để tránh người khác đặt mua đè
-        post.setStatus("RESERVED");
-        postRepository.save(post);
-
+        // Không khóa RESERVED khi mới gửi đề xuất; chỉ khóa khi 1 trong 2 bên bấm xác nhận phương án kiểm định.
         InspectionOrder saved = inspectionOrderRepository.save(order);
         log.info("Created inspection order {} for post {} by buyer {}", saved.getId(), post.getId(), buyerId);
 
@@ -419,6 +484,7 @@ public class InspectionServiceImpl implements InspectionService {
     @Transactional
     public InspectionOrderResponse respondInspection(UUID sellerId, UUID orderId,
             InspectionSellerRespondRequest request) {
+        inspectionOrderRepository.findPostId(orderId).flatMap(postRepository::findByIdForUpdate);
         InspectionOrder order = inspectionOrderRepository.findByIdForUpdate(orderId)
                 .orElseThrow(() -> new NotFoundException("Đơn kiểm định không tồn tại"));
 
@@ -454,6 +520,7 @@ public class InspectionServiceImpl implements InspectionService {
         }
 
         if ("COUNTER".equals(action)) {
+            requirePostEligibleForProposal(order);
             int buyerFeePercent = resolveRequestedFeePercent(request.counterBuyerFeePercent(), request.counterFeePayer());
             boolean changingOrderType = request.counterOrderType() != null && request.counterOrderType() != order.getOrderType();
             applyCounterFeePercent(order, buyerFeePercent, changingOrderType || request.counterBuyerFeePercent() == null);
@@ -515,6 +582,7 @@ public class InspectionServiceImpl implements InspectionService {
                 throw new BadRequestException(
                         "Người bán bắt buộc phải xác nhận đồng ý tháo máy kiểm định (nguy cơ mất zin)");
             }
+            lockPostAndCancelCompetingProposals(order);
             order.setSellerConsentZin(true);
             order.setStatus(InspectionOrderStatus.WAITING_FEE_PAYMENT.name());
             order.setPaymentDeadline(Instant.now().plus(INSPECTION_FEE_PAYMENT_WINDOW));
@@ -564,6 +632,7 @@ public class InspectionServiceImpl implements InspectionService {
     @Transactional
     public InspectionOrderResponse respondInspectionByBuyer(UUID buyerId, UUID orderId,
             InspectionBuyerRespondRequest request) {
+        inspectionOrderRepository.findPostId(orderId).flatMap(postRepository::findByIdForUpdate);
         InspectionOrder order = inspectionOrderRepository.findByIdForUpdate(orderId)
                 .orElseThrow(() -> new NotFoundException("Đơn kiểm định không tồn tại"));
 
@@ -619,6 +688,7 @@ public class InspectionServiceImpl implements InspectionService {
         }
 
         if ("COUNTER".equals(action)) {
+            requirePostEligibleForProposal(order);
             int buyerFeePercent = resolveRequestedFeePercent(request.counterBuyerFeePercent(), request.counterFeePayer());
             applyCounterFeePercent(order, buyerFeePercent, request.counterBuyerFeePercent() == null);
             BigDecimal totalFee = order.getOrderType() == InspectionOrderType.AT_HOME
@@ -650,6 +720,7 @@ public class InspectionServiceImpl implements InspectionService {
             if (request.buyerConsentZin() != null && !request.buyerConsentZin()) {
                 throw new BadRequestException("Bạn cần đồng ý với điều khoản tháo máy kiểm định");
             }
+            lockPostAndCancelCompetingProposals(order);
             if (request.buyerConsentZin() != null) {
                 order.setBuyerConsentZin(request.buyerConsentZin());
             }
@@ -2447,5 +2518,86 @@ public class InspectionServiceImpl implements InspectionService {
             log.warn("Could not parse checklistResultJson for penalty calculation: {}", ex.getMessage());
             return new BigDecimal("15.00");
         }
+    }
+
+    private Post requirePostEligibleForProposal(InspectionOrder order) {
+        Post orderPost = order.getPost();
+        if (orderPost == null || orderPost.getId() == null) {
+            throw new NotFoundException("Bài đăng không tồn tại");
+        }
+        Post post = postRepository.findByIdForUpdate(orderPost.getId()).orElse(orderPost);
+        String status = post.getStatus();
+        boolean eligible = "ACTIVE".equals(status)
+                || ("RESERVED".equals(status) && order.getNegotiation() != null);
+        if (!eligible || postRepository.isAwaitingHubReturn(post.getId())) {
+            throw new ConflictException("Sản phẩm không còn khả dụng để thương lượng kiểm định (đã được giữ chỗ, thanh toán hoặc bán).");
+        }
+        var activeInspection = inspectionOrderRepository.findActiveByPostId(post.getId());
+        if (activeInspection.isPresent() && !activeInspection.get().getId().equals(order.getId())) {
+            throw new ConflictException("Bài đăng đã chốt phương án kiểm định với một yêu cầu khác.");
+        }
+        return post;
+    }
+
+    private void lockPostAndCancelCompetingProposals(InspectionOrder acceptedOrder) {
+        Post post = requirePostEligibleForProposal(acceptedOrder);
+        if (!"RESERVED".equals(post.getStatus())) {
+            post.setStatus("RESERVED");
+            postRepository.save(post);
+        }
+        String postTitle = post.getTitle() != null ? post.getTitle() : "";
+        PendingInspectionProposalCleanup.cancelPendingProposals(
+                inspectionOrderRepository,
+                notificationService,
+                post,
+                acceptedOrder.getId(),
+                "Tự động hủy do sản phẩm đã chốt phương án kiểm định với người mua khác",
+                "Sản phẩm \"" + postTitle
+                        + "\" đã được giữ chỗ cho một yêu cầu kiểm định khác được xác nhận trước.");
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public InspectionProposalContextResponse getProposalContext(UUID postId, UUID viewerBuyerId) {
+        Post post = postId == null ? null : postRepository.findById(postId).orElse(null);
+        if (post == null) {
+            throw new NotFoundException("Bài đăng không tồn tại");
+        }
+        return buildProposalContext(post, postId, viewerBuyerId);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public InspectionQuoteResponse enrichQuoteProposalContext(InspectionQuoteResponse quote, UUID postId, UUID viewerBuyerId) {
+        if (quote == null || postId == null) {
+            return quote;
+        }
+        Post post = postRepository.findById(postId).orElse(null);
+        InspectionProposalContextResponse ctx = buildProposalContext(post, postId, viewerBuyerId);
+        return quote.toBuilder()
+                .otherPendingProposalsCount(ctx.otherPendingProposalsCount())
+                .buyerActiveInspectionCount(ctx.buyerActiveInspectionCount())
+                .maxActiveBuyerInspectionRequests(ctx.maxActiveBuyerInspectionRequests())
+                .buyerAlreadyProposedOnPost(ctx.buyerAlreadyProposedOnPost())
+                .build();
+    }
+
+    private InspectionProposalContextResponse buildProposalContext(Post post, UUID postId, UUID viewerBuyerId) {
+        long otherPending = inspectionOrderRepository.countOtherPendingProposalsByPost(postId, viewerBuyerId);
+        long buyerActive = viewerBuyerId == null ? 0L : inspectionOrderRepository.countActiveBuyerRequests(viewerBuyerId);
+        boolean buyerAlreadyProposed = viewerBuyerId != null
+                && inspectionOrderRepository.existsPendingProposalByPostAndBuyer(postId, viewerBuyerId);
+        Item item = post != null ? post.getItem() : null;
+        boolean inspectionSupported = item == null || item.isInspectionSupported();
+        String itemName = item != null ? item.getName() : null;
+        return InspectionProposalContextResponse.builder()
+                .postId(postId)
+                .otherPendingProposalsCount(otherPending)
+                .buyerActiveInspectionCount(buyerActive)
+                .maxActiveBuyerInspectionRequests(maxActiveBuyerRequests)
+                .buyerAlreadyProposedOnPost(buyerAlreadyProposed)
+                .inspectionSupported(inspectionSupported)
+                .itemName(itemName)
+                .build();
     }
 }

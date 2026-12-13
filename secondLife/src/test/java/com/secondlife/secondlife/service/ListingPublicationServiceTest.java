@@ -2,6 +2,7 @@ package com.secondlife.secondlife.service;
 
 import com.secondlife.secondlife.dto.response.InspectionQuoteResponse;
 import com.secondlife.secondlife.entity.InspectionOrder;
+import com.secondlife.secondlife.entity.Item;
 import com.secondlife.secondlife.entity.Negotiation;
 import com.secondlife.secondlife.entity.Post;
 import com.secondlife.secondlife.entity.User;
@@ -176,6 +177,49 @@ class ListingPublicationServiceTest {
         service.restoreAfterInspectionReturn(inspection.getId());
         assertEquals("RESERVED", post.getStatus());
         verify(posts, times(2)).save(post);
+    }
+
+    @Test
+    void respectsItemInspectionPolicyFlagsForHighValueListings() {
+        var posts = mock(PostRepository.class);
+        var inspections = mock(InspectionOrderRepository.class);
+        var service = service(posts, inspections, 90, 2);
+        User seller = new User();
+        seller.setId(UUID.randomUUID());
+
+        Item sofa = new Item();
+        sofa.setId(UUID.randomUUID());
+        sofa.setName("Sofa");
+        sofa.setInspectionSupported(true);
+        sofa.setMandatoryHighValueInspection(false);
+
+        Post optionalHighValue = new Post();
+        optionalHighValue.setId(UUID.randomUUID());
+        optionalHighValue.setUser(seller);
+        optionalHighValue.setItem(sofa);
+        optionalHighValue.setPrice(new BigDecimal("500"));
+
+        service.accept(optionalHighValue);
+        assertEquals("ACTIVE", optionalHighValue.getStatus());
+        assertFalse(optionalHighValue.getMandatoryInspection());
+        verify(inspections, never()).save(any());
+
+        Item fridge = new Item();
+        fridge.setId(UUID.randomUUID());
+        fridge.setName("Tủ lạnh");
+        fridge.setInspectionSupported(true);
+        fridge.setMandatoryHighValueInspection(true);
+
+        Post mandatoryHighValue = new Post();
+        mandatoryHighValue.setId(UUID.randomUUID());
+        mandatoryHighValue.setUser(seller);
+        mandatoryHighValue.setItem(fridge);
+        mandatoryHighValue.setPrice(new BigDecimal("500"));
+
+        service.accept(mandatoryHighValue);
+        assertEquals("PENDING_INSPECTION", mandatoryHighValue.getStatus());
+        assertTrue(mandatoryHighValue.getMandatoryInspection());
+        verify(inspections, times(1)).save(any());
     }
 
     private static ListingPublicationService service(PostRepository posts, InspectionOrderRepository inspections,

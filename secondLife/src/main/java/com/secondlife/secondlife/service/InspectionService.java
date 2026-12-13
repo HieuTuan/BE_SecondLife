@@ -16,6 +16,8 @@ import com.secondlife.secondlife.dto.request.InspectionSellerRespondRequest;
 import com.secondlife.secondlife.dto.request.ReviewInspectionAppealRequest;
 import com.secondlife.secondlife.dto.response.InspectionCheckInCodeResponse;
 import com.secondlife.secondlife.dto.response.InspectionOrderResponse;
+import com.secondlife.secondlife.dto.response.InspectionProposalContextResponse;
+import com.secondlife.secondlife.dto.response.InspectionQuoteResponse;
 import com.secondlife.secondlife.dto.response.InspectionSealLogResponse;
 import com.secondlife.secondlife.dto.response.InspectionSealVerificationResponse;
 
@@ -172,4 +174,8 @@ public interface InspectionService {
      * Tiến trình tự động quét các đơn FAILED hết hạn 24 giờ không khiếu nại để trừ điểm uy tín người bán
      */
     void processExpiredAppeals();
+
+    InspectionProposalContextResponse getProposalContext(UUID postId, UUID viewerBuyerId);
+
+    InspectionQuoteResponse enrichQuoteProposalContext(InspectionQuoteResponse quote, UUID postId, UUID viewerBuyerId);
 }

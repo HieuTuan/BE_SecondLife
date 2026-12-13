@@ -14,6 +14,7 @@ import com.secondlife.secondlife.dto.request.ShippingAddress;
 import com.secondlife.secondlife.dto.response.InspectionOrderResponse;
 import com.secondlife.secondlife.dto.response.InspectionQuoteResponse;
 import com.secondlife.secondlife.entity.InspectionOrder;
+import com.secondlife.secondlife.entity.Item;
 import com.secondlife.secondlife.entity.Negotiation;
 import com.secondlife.secondlife.entity.Post;
 import com.secondlife.secondlife.entity.Role;
@@ -31,6 +32,7 @@ import com.secondlife.secondlife.enums.NotificationType;
 import com.secondlife.secondlife.exception.BadRequestException;
 import com.secondlife.secondlife.exception.ConflictException;
 import com.secondlife.secondlife.exception.ForbiddenException;
+import com.secondlife.secondlife.exception.NotFoundException;
 import com.secondlife.secondlife.integration.ai.AiChatGateway;
 import com.secondlife.secondlife.mapper.InspectionCenterProfileMapper;
 import com.secondlife.secondlife.mapper.InspectionOrderMapper;
@@ -466,6 +468,7 @@ class InspectionServiceImplWorkflowTest {
     @Test
     @DisplayName("WP-1: Không thể tạo đơn mới nếu bài đăng đang có đơn kiểm định ACTIVE")
     void testRequestInspectionThrowsConflictWhenActiveOrderExists() {
+        when(userRepository.findById(buyer.getId())).thenReturn(Optional.of(buyer));
         when(postRepository.findByIdForUpdate(post.getId())).thenReturn(Optional.of(post));
         when(inspectionOrderRepository.findActiveByPostId(post.getId())).thenReturn(Optional.of(new InspectionOrder()));
 
@@ -487,6 +490,7 @@ class InspectionServiceImplWorkflowTest {
     @Test
     @DisplayName("WP-1b: Chặn buyer yêu cầu kiểm định lại nếu lần kiểm định đạt chuẩn chưa quá 60 ngày")
     void testRequestInspectionThrowsConflictWithin60DaysOfPassedInspection() {
+        when(userRepository.findById(buyer.getId())).thenReturn(Optional.of(buyer));
         when(postRepository.findByIdForUpdate(post.getId())).thenReturn(Optional.of(post));
         when(inspectionOrderRepository.findActiveByPostId(post.getId())).thenReturn(Optional.empty());
         Instant passedAt = Instant.now().minus(15, ChronoUnit.DAYS);
@@ -539,9 +543,161 @@ class InspectionServiceImplWorkflowTest {
         );
 
         service.requestInspection(buyer.getId(), req);
+        assertEquals("ACTIVE", post.getStatus());
         verify(inspectionOrderRepository).save(argThat(saved ->
                 saved.getPost().equals(post) && saved.getBuyer().equals(buyer)
         ));
+    }
+
+    @Test
+    @DisplayName("WP-1d: Chặn buyer tạo thêm yêu cầu khi đã đạt giới hạn 2 đơn kiểm định đang hoạt động")
+    void testRequestInspectionRejectsWhenBuyerReachesMaxActiveLimit() {
+        when(userRepository.findById(buyer.getId())).thenReturn(Optional.of(buyer));
+        when(postRepository.findByIdForUpdate(post.getId())).thenReturn(Optional.of(post));
+        when(inspectionOrderRepository.findActiveByPostId(post.getId())).thenReturn(Optional.empty());
+        when(inspectionOrderRepository.existsPendingProposalByPostAndBuyer(post.getId(), buyer.getId())).thenReturn(false);
+        when(inspectionOrderRepository.countActiveBuyerRequests(buyer.getId())).thenReturn(2L);
+
+        InspectionBuyRequest req = new InspectionBuyRequest(
+                post.getId(), InspectionOrderType.AT_CENTER, InspectionFeePayer.BUYER_PAYS, true,
+                null, null, null, null, null, null, null, null, UUID.randomUUID()
+        );
+
+        assertThrows(ConflictException.class, () -> service.requestInspection(buyer.getId(), req));
+        verify(inspectionOrderRepository, never()).save(any());
+    }
+
+    @Test
+    @DisplayName("WP-1e: Chặn cùng 1 buyer gửi 2 đề xuất đang chờ trên cùng 1 sản phẩm")
+    void testRequestInspectionRejectsDuplicatePendingProposalBySameBuyer() {
+        when(userRepository.findById(buyer.getId())).thenReturn(Optional.of(buyer));
+        when(postRepository.findByIdForUpdate(post.getId())).thenReturn(Optional.of(post));
+        when(inspectionOrderRepository.findActiveByPostId(post.getId())).thenReturn(Optional.empty());
+        when(inspectionOrderRepository.existsPendingProposalByPostAndBuyer(post.getId(), buyer.getId())).thenReturn(true);
+
+        InspectionBuyRequest req = new InspectionBuyRequest(
+                post.getId(), InspectionOrderType.AT_CENTER, InspectionFeePayer.BUYER_PAYS, true,
+                null, null, null, null, null, null, null, null, UUID.randomUUID()
+        );
+
+        assertThrows(ConflictException.class, () -> service.requestInspection(buyer.getId(), req));
+        verify(inspectionOrderRepository, never()).save(any());
+    }
+
+    @Test
+    @DisplayName("WP-1f: Chốt ACCEPT kiểm định mới khóa RESERVED bài và tự động hủy đề xuất cạnh tranh khác")
+    void testSellerAcceptLocksPostAndCancelsCompetingProposals() {
+        User competingBuyer = new User();
+        competingBuyer.setId(UUID.randomUUID());
+        InspectionOrder competingOrder = new InspectionOrder();
+        competingOrder.setId(UUID.randomUUID());
+        competingOrder.setPost(post);
+        competingOrder.setBuyer(competingBuyer);
+        competingOrder.setSeller(seller);
+        competingOrder.setStatus(InspectionOrderStatus.WAITING_SELLER_APPROVAL.name());
+
+        order.setStatus(InspectionOrderStatus.WAITING_SELLER_APPROVAL.name());
+        order.setOrderType(InspectionOrderType.AT_CENTER);
+        order.setBuyerFeeShare(new BigDecimal("100000"));
+        order.setSellerFeeShare(new BigDecimal("100000"));
+
+        when(inspectionOrderRepository.findByIdForUpdate(order.getId())).thenReturn(Optional.of(order));
+        when(postRepository.findByIdForUpdate(post.getId())).thenReturn(Optional.of(post));
+        when(inspectionOrderRepository.findActiveByPostId(post.getId())).thenReturn(Optional.empty());
+        when(inspectionOrderRepository.findPendingProposalsByPostId(post.getId()))
+                .thenReturn(List.of(order, competingOrder));
+        when(inspectionOrderRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+
+        service.respondInspection(seller.getId(), order.getId(),
+                new InspectionSellerRespondRequest("ACCEPT", null, null, true, null));
+
+        assertEquals("RESERVED", post.getStatus());
+        assertEquals(InspectionOrderStatus.WAITING_FEE_PAYMENT.name(), order.getStatus());
+        assertEquals(InspectionOrderStatus.CANCELLED.name(), competingOrder.getStatus());
+        verify(notificationService).notify(eq(competingBuyer.getId()), any(), any(),
+                eq(NotificationType.INSPECTION), eq(competingOrder.getId()), any(), any());
+    }
+
+    @Test
+    @DisplayName("WP-1g: Buyer ACCEPT đề xuất lại cũng khóa RESERVED bài và hủy đề xuất cạnh tranh khác")
+    void testBuyerAcceptLocksPostAndCancelsCompetingProposals() {
+        User competingBuyer = new User();
+        competingBuyer.setId(UUID.randomUUID());
+        InspectionOrder competingOrder = new InspectionOrder();
+        competingOrder.setId(UUID.randomUUID());
+        competingOrder.setPost(post);
+        competingOrder.setBuyer(competingBuyer);
+        competingOrder.setSeller(seller);
+        competingOrder.setStatus(InspectionOrderStatus.WAITING_BUYER_APPROVAL.name());
+
+        order.setStatus(InspectionOrderStatus.WAITING_BUYER_APPROVAL.name());
+        order.setOrderType(InspectionOrderType.AT_CENTER);
+        order.setBuyerFeeShare(new BigDecimal("100000"));
+        order.setSellerFeeShare(new BigDecimal("100000"));
+
+        when(inspectionOrderRepository.findByIdForUpdate(order.getId())).thenReturn(Optional.of(order));
+        when(postRepository.findByIdForUpdate(post.getId())).thenReturn(Optional.of(post));
+        when(inspectionOrderRepository.findActiveByPostId(post.getId())).thenReturn(Optional.empty());
+        when(inspectionOrderRepository.findPendingProposalsByPostId(post.getId()))
+                .thenReturn(List.of(order, competingOrder));
+        when(inspectionOrderRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+
+        service.respondInspectionByBuyer(buyer.getId(), order.getId(),
+                new InspectionBuyerRespondRequest("ACCEPT", null, true, null));
+
+        assertEquals("RESERVED", post.getStatus());
+        assertEquals(InspectionOrderStatus.WAITING_FEE_PAYMENT.name(), order.getStatus());
+        assertEquals(InspectionOrderStatus.CANCELLED.name(), competingOrder.getStatus());
+        verify(notificationService).notify(eq(competingBuyer.getId()), any(), any(),
+                eq(NotificationType.INSPECTION), eq(competingOrder.getId()), any(), any());
+    }
+
+    @Test
+    @DisplayName("WP-1h: getProposalContext trả đúng hạn mức và ném NotFound khi bài không tồn tại")
+    void testGetProposalContextChecksPostExistenceAndReturnsCounts() {
+        Item item = new Item();
+        item.setId(UUID.randomUUID());
+        item.setName("Giỏ đựng đồ giặt");
+        item.setInspectionSupported(false);
+        post.setItem(item);
+
+        when(postRepository.findById(post.getId())).thenReturn(Optional.of(post));
+        when(inspectionOrderRepository.countOtherPendingProposalsByPost(post.getId(), buyer.getId())).thenReturn(2L);
+        when(inspectionOrderRepository.countActiveBuyerRequests(buyer.getId())).thenReturn(1L);
+        when(inspectionOrderRepository.existsPendingProposalByPostAndBuyer(post.getId(), buyer.getId())).thenReturn(false);
+
+        var ctx = service.getProposalContext(post.getId(), buyer.getId());
+        assertEquals(post.getId(), ctx.postId());
+        assertEquals(2L, ctx.otherPendingProposalsCount());
+        assertEquals(1L, ctx.buyerActiveInspectionCount());
+        assertEquals(2, ctx.maxActiveBuyerInspectionRequests());
+        assertFalse(ctx.buyerAlreadyProposedOnPost());
+        assertFalse(ctx.inspectionSupported());
+        assertEquals("Giỏ đựng đồ giặt", ctx.itemName());
+
+        UUID missingPostId = UUID.randomUUID();
+        when(postRepository.findById(missingPostId)).thenReturn(Optional.empty());
+        assertThrows(NotFoundException.class, () -> service.getProposalContext(missingPostId, buyer.getId()));
+    }
+
+    @Test
+    @DisplayName("WP-1i: Chặn gửi yêu cầu kiểm định khi loại sản phẩm (Item) tắt hỗ trợ kiểm định")
+    void testRequestInspectionBlockedWhenItemDoesNotSupportInspection() {
+        Item nonInspectable = new Item();
+        nonInspectable.setId(UUID.randomUUID());
+        nonInspectable.setName("Giỏ đựng đồ giặt");
+        nonInspectable.setInspectionSupported(false);
+        post.setItem(nonInspectable);
+
+        when(userRepository.findById(buyer.getId())).thenReturn(Optional.of(buyer));
+        when(postRepository.findByIdForUpdate(post.getId())).thenReturn(Optional.of(post));
+
+        InspectionBuyRequest req = new InspectionBuyRequest(
+                post.getId(), InspectionOrderType.AT_HOME, InspectionFeePayer.BUYER_PAYS,
+                true, null, null, null, null, null);
+
+        assertThrows(ConflictException.class, () -> service.requestInspection(buyer.getId(), req));
+        verify(inspectionOrderRepository, never()).save(any());
     }
 
     private InspectionOrderRepository.ListingInspection listingInspection(UUID postId, Instant inspectedAt) {

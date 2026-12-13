@@ -196,6 +196,9 @@ public class InspectionChecklistServiceImpl implements InspectionChecklistServic
         if (reason != null && reason.length() > 2000) throw new BadRequestException("Lý do tối đa 2000 ký tự");
         if (approved) {
             if (!proposal.getCatalogItem().isSelectable()) throw new ConflictException("Item đã được tách; cần chọn loại cụ thể");
+            if (!proposal.getCatalogItem().isInspectionSupported()) {
+                throw new ConflictException("Loại sản phẩm này đã tắt kiểm định kỹ thuật; không thể phê duyệt checklist.");
+            }
             InspectionChecklistTemplate current = approvedFor(proposal.getCatalogItem().getId()).orElse(null);
             UUID currentId = current == null ? null : current.getId();
             if (!Objects.equals(currentId, proposal.getSupersedesId())) {
@@ -268,6 +271,10 @@ public class InspectionChecklistServiceImpl implements InspectionChecklistServic
         Item item = catalogItems.findByIdForUpdate(request.itemId())
                 .orElseThrow(() -> new NotFoundException("Item not found"));
         if (!item.isSelectable()) throw new ConflictException("Item đã được tách; vui lòng chọn loại cụ thể");
+        if (!item.isInspectionSupported()) {
+            throw new ConflictException("Loại sản phẩm \"" + item.getName()
+                    + "\" đã tắt kiểm định kỹ thuật; không cần cấu hình checklist.");
+        }
         if (request.categoryId() != null && !request.categoryId().equals(item.getCategory().getId())) {
             throw new BadRequestException("Item không thuộc danh mục đã chọn");
         }

@@ -127,8 +127,39 @@ public interface InspectionOrderRepository extends JpaRepository<InspectionOrder
 
     Optional<InspectionOrder> findByPostIdAndStatus(UUID postId, String status);
 
-    @Query("SELECT o FROM InspectionOrder o WHERE o.post.id = :postId AND o.status NOT IN ('CANCELLED', 'FAILED', 'PAYMENT_EXPIRED', 'COMPLETED') ORDER BY o.createdAt DESC")
+    @Query("SELECT o FROM InspectionOrder o WHERE o.post.id = :postId AND o.status NOT IN ('CANCELLED', 'FAILED', 'PAYMENT_EXPIRED', 'COMPLETED', 'WAITING_SELLER_APPROVAL', 'WAITING_BUYER_APPROVAL') ORDER BY o.createdAt DESC")
     Optional<InspectionOrder> findActiveByPostId(@Param("postId") UUID postId);
+
+    @Query("""
+            SELECT COUNT(o) FROM InspectionOrder o
+            WHERE o.buyer.id = :buyerId
+              AND o.inspectionScope = com.secondlife.secondlife.enums.InspectionScope.BUYER_REQUEST
+              AND o.status NOT IN ('CANCELLED', 'FAILED', 'PAYMENT_EXPIRED', 'COMPLETED')
+            """)
+    long countActiveBuyerRequests(@Param("buyerId") UUID buyerId);
+
+    @Query("""
+            SELECT COUNT(o) > 0 FROM InspectionOrder o
+            WHERE o.post.id = :postId
+              AND o.buyer.id = :buyerId
+              AND o.status IN ('WAITING_SELLER_APPROVAL', 'WAITING_BUYER_APPROVAL')
+            """)
+    boolean existsPendingProposalByPostAndBuyer(@Param("postId") UUID postId, @Param("buyerId") UUID buyerId);
+
+    @Query("""
+            SELECT COUNT(o) FROM InspectionOrder o
+            WHERE o.post.id = :postId
+              AND o.status IN ('WAITING_SELLER_APPROVAL', 'WAITING_BUYER_APPROVAL')
+              AND (:excludeBuyerId IS NULL OR o.buyer.id <> :excludeBuyerId)
+            """)
+    long countOtherPendingProposalsByPost(@Param("postId") UUID postId, @Param("excludeBuyerId") UUID excludeBuyerId);
+
+    @Query("""
+            SELECT o FROM InspectionOrder o
+            WHERE o.post.id = :postId
+              AND o.status IN ('WAITING_SELLER_APPROVAL', 'WAITING_BUYER_APPROVAL')
+            """)
+    List<InspectionOrder> findPendingProposalsByPostId(@Param("postId") UUID postId);
 
     @Query("""
             select count(o) > 0 from InspectionOrder o

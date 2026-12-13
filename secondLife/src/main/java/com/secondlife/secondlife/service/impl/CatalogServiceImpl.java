@@ -84,20 +84,44 @@ public class CatalogServiceImpl implements CatalogService {
     @CacheEvict(value = {"catalog:categories", "catalog:items"}, allEntries = true)
     @Transactional
     public ItemResponse createItem(ItemRequest request) {
-        categories.lockCatalog(); Category c = requireCategory(request.categoryId()); String name = name(request.name());
+        categories.lockCatalog();
+        Category c = requireCategory(request.categoryId());
+        String name = name(request.name());
         if (items.nameExists(c.getId(), name, null)) throw new ConflictException("Item name already exists in this category");
-        Item i = new Item(); i.setCategory(c); i.setName(name); return catalogMapper.toItemResponse(items.saveAndFlush(i));
+        Item i = new Item();
+        i.setCategory(c);
+        i.setName(name);
+        applyInspectionPolicy(i, request, true, false);
+        return catalogMapper.toItemResponse(items.saveAndFlush(i));
     }
     @CacheEvict(value = {"catalog:categories", "catalog:items"}, allEntries = true)
     @Transactional
     public ItemResponse updateItem(UUID id, ItemRequest request) {
-        categories.lockCatalog(); Item i = requireItem(id); Category c = requireCategory(request.categoryId()); String name = name(request.name());
+        categories.lockCatalog();
+        Item i = requireItem(id);
+        Category c = requireCategory(request.categoryId());
+        String name = name(request.name());
         if (!i.getCategory().getId().equals(c.getId()) && items.isItemReferenced(id))
             throw new ConflictException("An item used by posts or templates cannot change category");
         if (items.nameExists(c.getId(), name, id)) throw new ConflictException("Item name already exists in this category");
-        i.setCategory(c); i.setName(name);
+        i.setCategory(c);
+        i.setName(name);
+        applyInspectionPolicy(i, request, i.isInspectionSupported(), i.isMandatoryHighValueInspection());
         try { return catalogMapper.toItemResponse(items.saveAndFlush(i)); }
         catch (DataIntegrityViolationException ex) { throw new ConflictException("Item is in use and cannot change category"); }
+    }
+
+    private void applyInspectionPolicy(
+            Item item,
+            ItemRequest request,
+            boolean defaultSupported,
+            boolean defaultMandatoryHighValue) {
+        boolean supported = request.inspectionSupported() != null ? request.inspectionSupported() : defaultSupported;
+        boolean mandatoryHighValue = supported && (request.mandatoryHighValueInspection() != null
+                ? request.mandatoryHighValueInspection()
+                : defaultMandatoryHighValue);
+        item.setInspectionSupported(supported);
+        item.setMandatoryHighValueInspection(mandatoryHighValue);
     }
     @CacheEvict(value = {"catalog:categories", "catalog:items"}, allEntries = true)
     @Transactional

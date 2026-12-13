@@ -50,4 +50,10 @@ public class Item {
 
     @Column(name = "variant_code", length = 60)
     private String variantCode;
+
+    @Column(name = "inspection_supported", nullable = false)
+    private boolean inspectionSupported = true;
+
+    @Column(name = "mandatory_high_value_inspection", nullable = false)
+    private boolean mandatoryHighValueInspection = false;
 }

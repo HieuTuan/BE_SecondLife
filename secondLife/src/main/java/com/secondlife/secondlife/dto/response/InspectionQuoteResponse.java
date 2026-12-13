@@ -9,7 +9,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
-@Builder
+@Builder(toBuilder = true)
 public record InspectionQuoteResponse(
     UUID postId,
     String postTitle,
@@ -37,7 +37,11 @@ public record InspectionQuoteResponse(
     UUID inspectionCenterId,
     String inspectionCenterName,
     @Schema(description = "Khoảng cách đường chim bay từ kho người bán đến trung tâm, tính bằng km")
-    BigDecimal distanceKm
+    BigDecimal distanceKm,
+    long otherPendingProposalsCount,
+    long buyerActiveInspectionCount,
+    int maxActiveBuyerInspectionRequests,
+    boolean buyerAlreadyProposedOnPost
 ) {
 
     @JsonProperty("baseFee")

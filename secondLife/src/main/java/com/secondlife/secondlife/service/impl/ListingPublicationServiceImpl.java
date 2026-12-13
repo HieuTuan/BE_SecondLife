@@ -1,6 +1,7 @@
 package com.secondlife.secondlife.service.impl;
 
 import com.secondlife.secondlife.entity.InspectionOrder;
+import com.secondlife.secondlife.entity.Item;
 import com.secondlife.secondlife.entity.Post;
 import com.secondlife.secondlife.enums.CreditType;
 import com.secondlife.secondlife.enums.InspectionFeePayer;
@@ -9,12 +10,14 @@ import com.secondlife.secondlife.exception.ConflictException;
 import com.secondlife.secondlife.exception.NotFoundException;
 import com.secondlife.secondlife.integration.ai.ListingPhotoContentReview;
 import com.secondlife.secondlife.repository.InspectionOrderRepository;
+import com.secondlife.secondlife.repository.ItemRepository;
 import com.secondlife.secondlife.repository.PostRepository;
 import com.secondlife.secondlife.service.HighValueInspectionPolicyService;
 import com.secondlife.secondlife.service.ListingAccessService;
 import com.secondlife.secondlife.service.ListingCreditService;
 import com.secondlife.secondlife.service.ListingPublicationService;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
@@ -33,15 +36,27 @@ public class ListingPublicationServiceImpl implements ListingPublicationService 
     private final InspectionOrderRepository inspections;
     private final HighValueInspectionPolicyService policies;
     private final ListingPhotoContentReview photoContentReview;
+    private final ItemRepository itemRepository;
     private final long publishWindowSeconds;
     private final int publishLimit;
 
     public ListingPublicationServiceImpl(ListingCreditService credits, ListingAccessService access, PostRepository posts,
-                                     InspectionOrderRepository inspections,
-                                     HighValueInspectionPolicyService policies,
-                                     ListingPhotoContentReview photoContentReview,
-                                     @Value("${app.listing.publish-window-seconds}") long publishWindowSeconds,
-                                     @Value("${app.listing.publish-limit}") int publishLimit) {
+                                         InspectionOrderRepository inspections,
+                                         HighValueInspectionPolicyService policies,
+                                         ListingPhotoContentReview photoContentReview,
+                                         long publishWindowSeconds,
+                                         int publishLimit) {
+        this(credits, access, posts, inspections, policies, photoContentReview, null, publishWindowSeconds, publishLimit);
+    }
+
+    @Autowired
+    public ListingPublicationServiceImpl(ListingCreditService credits, ListingAccessService access, PostRepository posts,
+                                         InspectionOrderRepository inspections,
+                                         HighValueInspectionPolicyService policies,
+                                         ListingPhotoContentReview photoContentReview,
+                                         ItemRepository itemRepository,
+                                         @Value("${app.listing.publish-window-seconds}") long publishWindowSeconds,
+                                         @Value("${app.listing.publish-limit}") int publishLimit) {
         if (publishWindowSeconds <= 0 || publishLimit <= 0)
             throw new IllegalArgumentException("Listing publish window and limit must be positive");
         this.credits = credits;
@@ -50,6 +65,7 @@ public class ListingPublicationServiceImpl implements ListingPublicationService 
         this.inspections = inspections;
         this.policies = policies;
         this.photoContentReview = photoContentReview;
+        this.itemRepository = itemRepository;
         this.publishWindowSeconds = publishWindowSeconds;
         this.publishLimit = publishLimit;
     }
@@ -65,7 +81,23 @@ public class ListingPublicationServiceImpl implements ListingPublicationService 
         var policy = policies.get();
         post.setInspectionThresholdSnapshot(policy.thresholdPrice());
         post.setInspectionPolicyVersion(policy.version());
-        post.setMandatoryInspection(post.getPrice().compareTo(policy.thresholdPrice()) > 0);
+        Item item = resolveItem(post);
+        boolean supportsMandatory = item == null
+                || (item.isInspectionSupported() && item.isMandatoryHighValueInspection());
+        post.setMandatoryInspection(supportsMandatory && post.getPrice().compareTo(policy.thresholdPrice()) > 0);
+    }
+
+    private Item resolveItem(Post post) {
+        if (post == null) {
+            return null;
+        }
+        if (post.getItem() != null) {
+            return post.getItem();
+        }
+        if (post.getItemId() != null && itemRepository != null) {
+            return itemRepository.findById(post.getItemId()).orElse(null);
+        }
+        return null;
     }
 
     @Transactional(propagation = Propagation.MANDATORY)
