@@ -1,6 +1,7 @@
 package com.secondlife.secondlife.repository;
 
 import com.secondlife.secondlife.entity.User;
+import com.secondlife.secondlife.enums.AccountStatus;
 
 import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.EntityGraph;
@@ -122,4 +123,14 @@ public interface UserRepository extends JpaRepository<User, UUID>, JpaSpecificat
             ORDER BY u.createdAt DESC
             """)
     List<User> findActiveUsersByRoleCodes(@Param("roleCodes") Collection<String> roleCodes);
+
+    long countByAccountStatus(AccountStatus accountStatus);
+
+    @Query("""
+            SELECT COUNT(DISTINCT u) FROM User u
+            JOIN u.userRoles ur
+            JOIN ur.role r
+            WHERE r.code = :roleCode
+            """)
+    long countByRoleCode(@Param("roleCode") String roleCode);
 }

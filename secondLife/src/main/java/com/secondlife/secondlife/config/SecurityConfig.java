@@ -130,6 +130,7 @@ public class SecurityConfig {
             effectiveHeaders.add("ngrok-skip-browser-warning");
         }
         configuration.setAllowedHeaders(effectiveHeaders);
+        configuration.setExposedHeaders(List.of("Content-Disposition"));
         configuration.setAllowCredentials(corsProperties.allowCredentials());
         configuration.setMaxAge(corsProperties.maxAgeSeconds());
 

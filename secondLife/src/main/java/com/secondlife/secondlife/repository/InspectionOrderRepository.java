@@ -131,14 +131,6 @@ public interface InspectionOrderRepository extends JpaRepository<InspectionOrder
     Optional<InspectionOrder> findActiveByPostId(@Param("postId") UUID postId);
 
     @Query("""
-            SELECT COUNT(o) FROM InspectionOrder o
-            WHERE o.buyer.id = :buyerId
-              AND o.inspectionScope = com.secondlife.secondlife.enums.InspectionScope.BUYER_REQUEST
-              AND o.status NOT IN ('CANCELLED', 'FAILED', 'PAYMENT_EXPIRED', 'COMPLETED')
-            """)
-    long countActiveBuyerRequests(@Param("buyerId") UUID buyerId);
-
-    @Query("""
             SELECT COUNT(o) > 0 FROM InspectionOrder o
             WHERE o.post.id = :postId
               AND o.buyer.id = :buyerId
@@ -246,4 +238,17 @@ public interface InspectionOrderRepository extends JpaRepository<InspectionOrder
            "AND o.videoRetentionUntil IS NOT NULL AND o.videoRetentionUntil <= :now " +
            "AND (o.videoProofUrl IS NOT NULL OR o.unboxingVideoUrl IS NOT NULL)")
     List<InspectionOrder> findDueForVideoCleanup(@Param("now") Instant now);
+
+    @EntityGraph(attributePaths = {"post", "order", "buyer.profile", "seller.profile", "inspector.profile", "inspectionCenter.profile"})
+    @Query("""
+            SELECT o FROM InspectionOrder o
+            WHERE (:status IS NULL OR o.status = :status)
+              AND o.createdAt >= :from
+              AND o.createdAt < :to
+            ORDER BY o.createdAt DESC
+            """)
+    Page<InspectionOrder> findForExport(@Param("status") String status,
+                                        @Param("from") Instant from,
+                                        @Param("to") Instant to,
+                                        Pageable pageable);
 }

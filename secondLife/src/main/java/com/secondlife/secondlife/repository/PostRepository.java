@@ -119,4 +119,7 @@ public interface PostRepository extends JpaRepository<Post, UUID>, JpaSpecificat
     @Query(value = "SELECT 1 FROM pg_advisory_xact_lock(6002256281192384846)", nativeQuery = true)
     void lockForSubmission();
 
+    long countByStatus(String status);
+
+    long countByStatusNot(String status);
 }

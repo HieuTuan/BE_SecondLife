@@ -166,53 +166,9 @@ public class InspectionServiceImpl implements InspectionService {
             .withZone(ZoneId.of("Asia/Ho_Chi_Minh"));
 
     private final int approvalTtlHours;
-    private final int maxActiveBuyerRequests;
     private final Pattern evidencePhotoUrl;
     private final BigDecimal buyerCommitmentDepositRate;
     private final BigDecimal buyerCommitmentDepositMax;
-
-    public InspectionServiceImpl(
-            InspectionOrderRepository inspectionOrderRepository,
-            PostRepository postRepository,
-            OrderRepository orderRepository,
-            NegotiationRepository negotiationRepository,
-            ShipmentRepository shipments,
-            InspectionShippingQuoteRepository inspectionShippingQuotes,
-            UserRepository userRepository,
-            RoleRepository roleRepository,
-            PasswordEncoder passwordEncoder,
-            UserMapper userMapper,
-            ListingPublicationService publication,
-            InspectionPricingService inspectionPricingService,
-            WalletService walletService,
-            CommissionService commissions,
-            ShippingQuoteService shippingQuoteService,
-            PaidOrderService paidOrderService,
-            InspectionFeeSettlementService feeSettlementService,
-            SellerReputationService sellerReputationService,
-            ObjectMapper objectMapper,
-            NotificationService notificationService,
-            InspectionSealLogRepository inspectionSealLogRepository,
-            TamperSealService tamperSealService,
-            @Qualifier("googleChatGateway") AiChatGateway googleChatGateway,
-            InspectionCenterProfileMapper inspectionCenterProfileMapper,
-            InspectionOrderMapper inspectionOrderMapper,
-            InspectionSealLogMapper inspectionSealLogMapper,
-            int approvalTtlHours,
-            BigDecimal buyerCommitmentDepositRate,
-            BigDecimal buyerCommitmentDepositMax,
-            InspectionOrderChecklistService orderChecklists,
-            String cloudName) {
-        this(inspectionOrderRepository, postRepository, orderRepository, negotiationRepository,
-                shipments, inspectionShippingQuotes, userRepository, roleRepository,
-                passwordEncoder, userMapper, publication, inspectionPricingService,
-                walletService, commissions, shippingQuoteService, paidOrderService,
-                feeSettlementService, sellerReputationService, objectMapper, notificationService,
-                inspectionSealLogRepository, tamperSealService, googleChatGateway,
-                inspectionCenterProfileMapper, inspectionOrderMapper, inspectionSealLogMapper,
-                approvalTtlHours, 2, buyerCommitmentDepositRate, buyerCommitmentDepositMax,
-                orderChecklists, cloudName);
-    }
 
     @Autowired
     public InspectionServiceImpl(
@@ -243,7 +199,6 @@ public class InspectionServiceImpl implements InspectionService {
             InspectionOrderMapper inspectionOrderMapper,
             InspectionSealLogMapper inspectionSealLogMapper,
             @Value("${app.inspection.approval-ttl-hours:24}") int approvalTtlHours,
-            @Value("${app.inspection.max-active-buyer-requests:2}") int maxActiveBuyerRequests,
             @Value("${app.inspection.buyer-commitment-deposit-rate:0.00}") BigDecimal buyerCommitmentDepositRate,
             @Value("${app.inspection.buyer-commitment-deposit-max:500000}") BigDecimal buyerCommitmentDepositMax,
             InspectionOrderChecklistService orderChecklists,
@@ -278,7 +233,6 @@ public class InspectionServiceImpl implements InspectionService {
         this.inspectionOrderMapper = inspectionOrderMapper;
         this.inspectionSealLogMapper = inspectionSealLogMapper;
         this.approvalTtlHours = approvalTtlHours > 0 ? approvalTtlHours : 24;
-        this.maxActiveBuyerRequests = maxActiveBuyerRequests > 0 ? maxActiveBuyerRequests : 2;
         this.buyerCommitmentDepositRate = buyerCommitmentDepositRate != null ? buyerCommitmentDepositRate
                 : BigDecimal.ZERO;
         this.buyerCommitmentDepositMax = buyerCommitmentDepositMax != null ? buyerCommitmentDepositMax
@@ -330,13 +284,6 @@ public class InspectionServiceImpl implements InspectionService {
 
         if (inspectionOrderRepository.existsPendingProposalByPostAndBuyer(post.getId(), buyerId)) {
             throw new ConflictException("Bạn đã có yêu cầu kiểm định đang chờ phản hồi cho sản phẩm này.");
-        }
-
-        long activeBuyerRequests = inspectionOrderRepository.countActiveBuyerRequests(buyerId);
-        if (activeBuyerRequests >= maxActiveBuyerRequests) {
-            throw new ConflictException("Bạn chỉ được yêu cầu tối đa " + maxActiveBuyerRequests
-                    + " đơn kiểm định đang hoạt động cùng lúc (tính đến khi đơn hoàn tất quyết toán). Hiện bạn đang có "
-                    + activeBuyerRequests + "/" + maxActiveBuyerRequests + " đơn chưa hoàn tất.");
         }
 
         // Chỉ cho phép người mua yêu cầu tái kiểm định nếu đã quá 60 ngày kể từ lần đạt kiểm định gần nhất
@@ -2576,15 +2523,12 @@ public class InspectionServiceImpl implements InspectionService {
         InspectionProposalContextResponse ctx = buildProposalContext(post, postId, viewerBuyerId);
         return quote.toBuilder()
                 .otherPendingProposalsCount(ctx.otherPendingProposalsCount())
-                .buyerActiveInspectionCount(ctx.buyerActiveInspectionCount())
-                .maxActiveBuyerInspectionRequests(ctx.maxActiveBuyerInspectionRequests())
                 .buyerAlreadyProposedOnPost(ctx.buyerAlreadyProposedOnPost())
                 .build();
     }
 
     private InspectionProposalContextResponse buildProposalContext(Post post, UUID postId, UUID viewerBuyerId) {
         long otherPending = inspectionOrderRepository.countOtherPendingProposalsByPost(postId, viewerBuyerId);
-        long buyerActive = viewerBuyerId == null ? 0L : inspectionOrderRepository.countActiveBuyerRequests(viewerBuyerId);
         boolean buyerAlreadyProposed = viewerBuyerId != null
                 && inspectionOrderRepository.existsPendingProposalByPostAndBuyer(postId, viewerBuyerId);
         Item item = post != null ? post.getItem() : null;
@@ -2593,8 +2537,6 @@ public class InspectionServiceImpl implements InspectionService {
         return InspectionProposalContextResponse.builder()
                 .postId(postId)
                 .otherPendingProposalsCount(otherPending)
-                .buyerActiveInspectionCount(buyerActive)
-                .maxActiveBuyerInspectionRequests(maxActiveBuyerRequests)
                 .buyerAlreadyProposedOnPost(buyerAlreadyProposed)
                 .inspectionSupported(inspectionSupported)
                 .itemName(itemName)

@@ -24,6 +24,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.core.annotation.Order;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
@@ -40,6 +41,7 @@ import java.util.Set;
 
 @Slf4j
 @Component
+@Order(1)
 @RequiredArgsConstructor
 @ConditionalOnProperty(name = "app.seeder.enabled", havingValue = "true")
 public class RbacDataSeeder implements ApplicationRunner {
@@ -455,11 +457,24 @@ public class RbacDataSeeder implements ApplicationRunner {
         if (!inspectorSeederEnabled) {
             return;
         }
-        if (inspectorRole == null) return;
-        
+        if (inspectorRole == null || inspectorEmail == null || inspectorEmail.isBlank()) return;
+
+        User hcmCenter = (inspectionCenterEmail != null && !inspectionCenterEmail.isBlank())
+                ? userRepository.findByEmailIgnoreCase(inspectionCenterEmail.trim().toLowerCase(Locale.ROOT)).orElse(null)
+                : null;
+
         String normalizedEmail = inspectorEmail.trim().toLowerCase(Locale.ROOT);
-        if (userRepository.existsByEmailIgnoreCase(normalizedEmail)) {
-            log.info("Inspector seed account [{}] already exists; skipping", normalizedEmail);
+        var existingOpt = userRepository.findByEmailIgnoreCase(normalizedEmail);
+        if (existingOpt.isPresent()) {
+            User existing = existingOpt.get();
+            if (existing.getManager() == null && hcmCenter != null) {
+                existing.setManager(hcmCenter);
+                userRepository.save(existing);
+                log.info("Attached existing Inspector seed account [{}] to center [{}]",
+                        normalizedEmail, hcmCenter.getEmail());
+            } else {
+                log.info("Inspector seed account [{}] already exists; skipping", normalizedEmail);
+            }
             return;
         }
 
@@ -467,8 +482,12 @@ public class RbacDataSeeder implements ApplicationRunner {
         inspectorUser.setEmailVerified(true);
         inspectorUser.setProfile(new UserProfile(inspectorUser, inspectorFullName.trim(), null, null));
         inspectorUser.addRole(inspectorRole);
+        if (hcmCenter != null) {
+            inspectorUser.setManager(hcmCenter);
+        }
         userRepository.save(inspectorUser);
-        log.info("Successfully seeded Inspector user [{}]", normalizedEmail);
+        log.info("Successfully seeded Inspector user [{}] attached to center [{}]",
+                normalizedEmail, hcmCenter != null ? hcmCenter.getEmail() : "NONE");
     }
 
     private void seedStaffUser(Role staffRole) {

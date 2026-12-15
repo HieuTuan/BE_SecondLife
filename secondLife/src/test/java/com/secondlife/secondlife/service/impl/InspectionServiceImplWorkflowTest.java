@@ -550,24 +550,6 @@ class InspectionServiceImplWorkflowTest {
     }
 
     @Test
-    @DisplayName("WP-1d: Chặn buyer tạo thêm yêu cầu khi đã đạt giới hạn 2 đơn kiểm định đang hoạt động")
-    void testRequestInspectionRejectsWhenBuyerReachesMaxActiveLimit() {
-        when(userRepository.findById(buyer.getId())).thenReturn(Optional.of(buyer));
-        when(postRepository.findByIdForUpdate(post.getId())).thenReturn(Optional.of(post));
-        when(inspectionOrderRepository.findActiveByPostId(post.getId())).thenReturn(Optional.empty());
-        when(inspectionOrderRepository.existsPendingProposalByPostAndBuyer(post.getId(), buyer.getId())).thenReturn(false);
-        when(inspectionOrderRepository.countActiveBuyerRequests(buyer.getId())).thenReturn(2L);
-
-        InspectionBuyRequest req = new InspectionBuyRequest(
-                post.getId(), InspectionOrderType.AT_CENTER, InspectionFeePayer.BUYER_PAYS, true,
-                null, null, null, null, null, null, null, null, UUID.randomUUID()
-        );
-
-        assertThrows(ConflictException.class, () -> service.requestInspection(buyer.getId(), req));
-        verify(inspectionOrderRepository, never()).save(any());
-    }
-
-    @Test
     @DisplayName("WP-1e: Chặn cùng 1 buyer gửi 2 đề xuất đang chờ trên cùng 1 sản phẩm")
     void testRequestInspectionRejectsDuplicatePendingProposalBySameBuyer() {
         when(userRepository.findById(buyer.getId())).thenReturn(Optional.of(buyer));
@@ -653,7 +635,7 @@ class InspectionServiceImplWorkflowTest {
     }
 
     @Test
-    @DisplayName("WP-1h: getProposalContext trả đúng hạn mức và ném NotFound khi bài không tồn tại")
+    @DisplayName("WP-1h: getProposalContext trả đúng ngữ cảnh đề xuất và ném NotFound khi bài không tồn tại")
     void testGetProposalContextChecksPostExistenceAndReturnsCounts() {
         Item item = new Item();
         item.setId(UUID.randomUUID());
@@ -663,14 +645,11 @@ class InspectionServiceImplWorkflowTest {
 
         when(postRepository.findById(post.getId())).thenReturn(Optional.of(post));
         when(inspectionOrderRepository.countOtherPendingProposalsByPost(post.getId(), buyer.getId())).thenReturn(2L);
-        when(inspectionOrderRepository.countActiveBuyerRequests(buyer.getId())).thenReturn(1L);
         when(inspectionOrderRepository.existsPendingProposalByPostAndBuyer(post.getId(), buyer.getId())).thenReturn(false);
 
         var ctx = service.getProposalContext(post.getId(), buyer.getId());
         assertEquals(post.getId(), ctx.postId());
         assertEquals(2L, ctx.otherPendingProposalsCount());
-        assertEquals(1L, ctx.buyerActiveInspectionCount());
-        assertEquals(2, ctx.maxActiveBuyerInspectionRequests());
         assertFalse(ctx.buyerAlreadyProposedOnPost());
         assertFalse(ctx.inspectionSupported());
         assertEquals("Giỏ đựng đồ giặt", ctx.itemName());

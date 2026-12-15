@@ -225,15 +225,13 @@ class InspectionControllerTest {
     }
 
     @Test
-    @DisplayName("GET /api/v1/inspection/posts/{postId}/proposal-context: Trả về ngữ cảnh hạn mức và đề xuất cạnh tranh")
+    @DisplayName("GET /api/v1/inspection/posts/{postId}/proposal-context: Trả về ngữ cảnh đề xuất cạnh tranh")
     void testGetProposalContextAuthenticated() throws Exception {
         UUID postId = UUID.randomUUID();
         UUID buyerId = UUID.randomUUID();
         InspectionProposalContextResponse response = InspectionProposalContextResponse.builder()
                 .postId(postId)
                 .otherPendingProposalsCount(1)
-                .buyerActiveInspectionCount(2)
-                .maxActiveBuyerInspectionRequests(2)
                 .buyerAlreadyProposedOnPost(false)
                 .inspectionSupported(true)
                 .itemName("Tủ lạnh")
@@ -247,8 +245,6 @@ class InspectionControllerTest {
                 .andExpect(jsonPath("$.success").value(true))
                 .andExpect(jsonPath("$.data.postId").value(postId.toString()))
                 .andExpect(jsonPath("$.data.otherPendingProposalsCount").value(1))
-                .andExpect(jsonPath("$.data.buyerActiveInspectionCount").value(2))
-                .andExpect(jsonPath("$.data.maxActiveBuyerInspectionRequests").value(2))
                 .andExpect(jsonPath("$.data.buyerAlreadyProposedOnPost").value(false))
                 .andExpect(jsonPath("$.data.inspectionSupported").value(true))
                 .andExpect(jsonPath("$.data.itemName").value("Tủ lạnh"));

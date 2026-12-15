@@ -39,8 +39,6 @@ public record InspectionQuoteResponse(
     @Schema(description = "Khoảng cách đường chim bay từ kho người bán đến trung tâm, tính bằng km")
     BigDecimal distanceKm,
     long otherPendingProposalsCount,
-    long buyerActiveInspectionCount,
-    int maxActiveBuyerInspectionRequests,
     boolean buyerAlreadyProposedOnPost
 ) {
 

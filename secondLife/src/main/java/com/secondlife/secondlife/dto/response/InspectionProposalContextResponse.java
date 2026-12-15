@@ -8,8 +8,6 @@ import java.util.UUID;
 public record InspectionProposalContextResponse(
     UUID postId,
     long otherPendingProposalsCount,
-    long buyerActiveInspectionCount,
-    int maxActiveBuyerInspectionRequests,
     boolean buyerAlreadyProposedOnPost,
     boolean inspectionSupported,
     String itemName
