@@ -47,6 +47,7 @@ public class InspectionChecklistMapper {
         @Mapping(target = "categoryName", source = "category.name")
         @Mapping(target = "itemId", source = "catalogItem.id")
         @Mapping(target = "itemName", source = "catalogItem.name")
+        @Mapping(target = "itemInspectionSupported", source = "catalogItem.inspectionSupported")
         @Mapping(target = "createdById", source = "createdBy.id")
         @Mapping(target = "reviewedById", source = "reviewedBy.id")
         @Mapping(target = "items", expression = "java(itemsOrEmpty(template.getItems()))")

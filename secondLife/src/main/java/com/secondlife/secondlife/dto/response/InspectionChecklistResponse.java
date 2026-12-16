@@ -22,6 +22,7 @@ public record InspectionChecklistResponse(
     Instant updatedAt,
     UUID itemId,
     String itemName,
+    Boolean itemInspectionSupported,
     InspectionComplexityLevel complexityLevel,
     InspectionChecklistStatus approvalStatus,
     int revision,

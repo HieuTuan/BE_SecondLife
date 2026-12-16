@@ -82,9 +82,8 @@ public class ListingPublicationServiceImpl implements ListingPublicationService 
         post.setInspectionThresholdSnapshot(policy.thresholdPrice());
         post.setInspectionPolicyVersion(policy.version());
         Item item = resolveItem(post);
-        boolean supportsMandatory = item == null
-                || (item.isInspectionSupported() && item.isMandatoryHighValueInspection());
-        post.setMandatoryInspection(supportsMandatory && post.getPrice().compareTo(policy.thresholdPrice()) > 0);
+        boolean supportsInspection = item == null || item.isInspectionSupported();
+        post.setMandatoryInspection(supportsInspection && post.getPrice().compareTo(policy.thresholdPrice()) > 0);
     }
 
     private Item resolveItem(Post post) {

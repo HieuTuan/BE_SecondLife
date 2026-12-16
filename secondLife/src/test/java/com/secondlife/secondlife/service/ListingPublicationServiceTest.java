@@ -180,45 +180,44 @@ class ListingPublicationServiceTest {
     }
 
     @Test
-    void respectsItemInspectionPolicyFlagsForHighValueListings() {
+    void enforcesHighValuePreListingBasedOnItemInspectionSupport() {
         var posts = mock(PostRepository.class);
         var inspections = mock(InspectionOrderRepository.class);
         var service = service(posts, inspections, 90, 2);
         User seller = new User();
         seller.setId(UUID.randomUUID());
 
-        Item sofa = new Item();
-        sofa.setId(UUID.randomUUID());
-        sofa.setName("Sofa");
-        sofa.setInspectionSupported(true);
-        sofa.setMandatoryHighValueInspection(false);
+        Item basket = new Item();
+        basket.setId(UUID.randomUUID());
+        basket.setName("Giỏ đựng đồ giặt");
+        basket.setInspectionSupported(false);
 
-        Post optionalHighValue = new Post();
-        optionalHighValue.setId(UUID.randomUUID());
-        optionalHighValue.setUser(seller);
-        optionalHighValue.setItem(sofa);
-        optionalHighValue.setPrice(new BigDecimal("500"));
+        Post disabledItemHighValue = new Post();
+        disabledItemHighValue.setId(UUID.randomUUID());
+        disabledItemHighValue.setUser(seller);
+        disabledItemHighValue.setItem(basket);
+        disabledItemHighValue.setPrice(new BigDecimal("500"));
 
-        service.accept(optionalHighValue);
-        assertEquals("ACTIVE", optionalHighValue.getStatus());
-        assertFalse(optionalHighValue.getMandatoryInspection());
+        service.accept(disabledItemHighValue);
+        assertEquals("ACTIVE", disabledItemHighValue.getStatus());
+        assertFalse(disabledItemHighValue.getMandatoryInspection());
         verify(inspections, never()).save(any());
 
         Item fridge = new Item();
         fridge.setId(UUID.randomUUID());
         fridge.setName("Tủ lạnh");
         fridge.setInspectionSupported(true);
-        fridge.setMandatoryHighValueInspection(true);
+        fridge.setMandatoryHighValueInspection(false);
 
-        Post mandatoryHighValue = new Post();
-        mandatoryHighValue.setId(UUID.randomUUID());
-        mandatoryHighValue.setUser(seller);
-        mandatoryHighValue.setItem(fridge);
-        mandatoryHighValue.setPrice(new BigDecimal("500"));
+        Post supportedHighValue = new Post();
+        supportedHighValue.setId(UUID.randomUUID());
+        supportedHighValue.setUser(seller);
+        supportedHighValue.setItem(fridge);
+        supportedHighValue.setPrice(new BigDecimal("500"));
 
-        service.accept(mandatoryHighValue);
-        assertEquals("PENDING_INSPECTION", mandatoryHighValue.getStatus());
-        assertTrue(mandatoryHighValue.getMandatoryInspection());
+        service.accept(supportedHighValue);
+        assertEquals("PENDING_INSPECTION", supportedHighValue.getStatus());
+        assertTrue(supportedHighValue.getMandatoryInspection());
         verify(inspections, times(1)).save(any());
     }
 

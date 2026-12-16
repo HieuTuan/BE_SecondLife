@@ -91,7 +91,7 @@ public class CatalogServiceImpl implements CatalogService {
         Item i = new Item();
         i.setCategory(c);
         i.setName(name);
-        applyInspectionPolicy(i, request, true, false);
+        applyInspectionPolicy(i, request, true);
         return catalogMapper.toItemResponse(items.saveAndFlush(i));
     }
     @CacheEvict(value = {"catalog:categories", "catalog:items"}, allEntries = true)
@@ -106,7 +106,7 @@ public class CatalogServiceImpl implements CatalogService {
         if (items.nameExists(c.getId(), name, id)) throw new ConflictException("Item name already exists in this category");
         i.setCategory(c);
         i.setName(name);
-        applyInspectionPolicy(i, request, i.isInspectionSupported(), i.isMandatoryHighValueInspection());
+        applyInspectionPolicy(i, request, i.isInspectionSupported());
         try { return catalogMapper.toItemResponse(items.saveAndFlush(i)); }
         catch (DataIntegrityViolationException ex) { throw new ConflictException("Item is in use and cannot change category"); }
     }
@@ -114,14 +114,10 @@ public class CatalogServiceImpl implements CatalogService {
     private void applyInspectionPolicy(
             Item item,
             ItemRequest request,
-            boolean defaultSupported,
-            boolean defaultMandatoryHighValue) {
+            boolean defaultSupported) {
         boolean supported = request.inspectionSupported() != null ? request.inspectionSupported() : defaultSupported;
-        boolean mandatoryHighValue = supported && (request.mandatoryHighValueInspection() != null
-                ? request.mandatoryHighValueInspection()
-                : defaultMandatoryHighValue);
         item.setInspectionSupported(supported);
-        item.setMandatoryHighValueInspection(mandatoryHighValue);
+        item.setMandatoryHighValueInspection(supported);
     }
     @CacheEvict(value = {"catalog:categories", "catalog:items"}, allEntries = true)
     @Transactional
