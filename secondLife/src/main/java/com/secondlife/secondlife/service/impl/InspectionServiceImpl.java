@@ -55,6 +55,7 @@ import com.secondlife.secondlife.exception.AiProviderException;
 import com.secondlife.secondlife.exception.BadRequestException;
 import com.secondlife.secondlife.exception.ConflictException;
 import com.secondlife.secondlife.exception.ForbiddenException;
+import com.secondlife.secondlife.service.BuyerTrustService;
 import com.secondlife.secondlife.exception.NotFoundException;
 import com.secondlife.secondlife.integration.ai.AiChatGateway;
 import com.secondlife.secondlife.mapper.InspectionCenterProfileMapper;
@@ -87,6 +88,7 @@ import com.secondlife.secondlife.service.WalletService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -162,6 +164,13 @@ public class InspectionServiceImpl implements InspectionService {
     private final InspectionSealLogMapper inspectionSealLogMapper;
 
     private static final long REINSPECTION_COOLDOWN_DAYS = 60L;
+
+    private BuyerTrustService buyerTrustService;
+
+    @Autowired(required = false)
+    public void setBuyerTrustService(BuyerTrustService buyerTrustService) {
+        this.buyerTrustService = buyerTrustService;
+    }
     private static final DateTimeFormatter VN_DATE_FORMATTER = DateTimeFormatter.ofPattern("dd/MM/yyyy")
             .withZone(ZoneId.of("Asia/Ho_Chi_Minh"));
 
@@ -274,6 +283,10 @@ public class InspectionServiceImpl implements InspectionService {
 
         if ("RESERVED".equals(post.getStatus()) && request.negotiationId() == null) {
             throw new ConflictException("Bài đăng đang được giữ chỗ. Bạn cần có thương lượng giá hợp lệ để tiếp tục.");
+        }
+
+        if (buyerTrustService != null) {
+            buyerTrustService.assertCanCreateInspectionRequest(buyerId);
         }
 
         // Kiểm tra xem bài đăng đã có đơn kiểm định đã chốt/đang thực hiện không
@@ -398,7 +411,8 @@ public class InspectionServiceImpl implements InspectionService {
             }
         }
 
-        // Không khóa RESERVED khi mới gửi đề xuất; chỉ khóa khi 1 trong 2 bên bấm xác nhận phương án kiểm định.
+        // Lazy Locking: keep post ACTIVE during WAITING_SELLER_APPROVAL and WAITING_FEE_PAYMENT;
+        // post transitions to RESERVED only once buyer funds inspection fee/deposit in InspectionEscrowServiceImpl.
         InspectionOrder saved = inspectionOrderRepository.save(order);
         log.info("Created inspection order {} for post {} by buyer {}", saved.getId(), post.getId(), buyerId);
 
@@ -2487,20 +2501,9 @@ public class InspectionServiceImpl implements InspectionService {
     }
 
     private void lockPostAndCancelCompetingProposals(InspectionOrder acceptedOrder) {
-        Post post = requirePostEligibleForProposal(acceptedOrder);
-        if (!"RESERVED".equals(post.getStatus())) {
-            post.setStatus("RESERVED");
-            postRepository.save(post);
-        }
-        String postTitle = post.getTitle() != null ? post.getTitle() : "";
-        PendingInspectionProposalCleanup.cancelPendingProposals(
-                inspectionOrderRepository,
-                notificationService,
-                post,
-                acceptedOrder.getId(),
-                "Tự động hủy do sản phẩm đã chốt phương án kiểm định với người mua khác",
-                "Sản phẩm \"" + postTitle
-                        + "\" đã được giữ chỗ cho một yêu cầu kiểm định khác được xác nhận trước.");
+        // Full Lazy Locking: validate post eligibility on proposal acceptance,
+        // but keep post ACTIVE until buyer actually funds inspection fee/deposit in InspectionEscrowServiceImpl.payFee.
+        requirePostEligibleForProposal(acceptedOrder);
     }
 
     @Override

@@ -3,6 +3,7 @@ package com.secondlife.secondlife.repository;
 import com.secondlife.secondlife.config.JpaRepositoryConfiguration.RefreshOperations;
 import com.secondlife.secondlife.entity.Order;
 import com.secondlife.secondlife.enums.EscrowStatus;
+import com.secondlife.secondlife.enums.OrderPaymentMethod;
 import com.secondlife.secondlife.enums.OrderStatus;
 
 import jakarta.persistence.LockModeType;
@@ -274,6 +275,10 @@ public interface OrderRepository extends JpaRepository<Order, UUID>, RefreshOper
                 com.secondlife.secondlife.enums.EscrowStatus.FROZEN))
     """)
     boolean hasUnfinishedSellerOrder(@Param("sellerId") UUID sellerId);
+
+    long countByBuyerIdAndStatusAndPaymentMethod(UUID buyerId, OrderStatus status, OrderPaymentMethod paymentMethod);
+
+    long countByBuyerIdAndCreatedAtAfter(UUID buyerId, Instant since);
 
     interface AdminOrderStatsProjection {
         long getTotalOrders();

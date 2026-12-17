@@ -3,10 +3,13 @@ package com.secondlife.secondlife.scheduler;
 import com.secondlife.secondlife.common.NegotiationOfferPayloadBuilder;
 import com.secondlife.secondlife.entity.Negotiation;
 import com.secondlife.secondlife.entity.Post;
+import com.secondlife.secondlife.enums.BuyerAbuseEventType;
 import com.secondlife.secondlife.enums.NegotiationStatus;
 import com.secondlife.secondlife.repository.NegotiationRepository;
 import com.secondlife.secondlife.repository.PostRepository;
+import com.secondlife.secondlife.service.BuyerTrustService;
 import com.secondlife.secondlife.service.ChatService;
+import org.springframework.beans.factory.annotation.Autowired;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.PersistenceContext;
 import lombok.RequiredArgsConstructor;
@@ -26,7 +29,13 @@ public class NegotiationExpirationScheduler {
     private final NegotiationRepository negotiationRepository;
     private final PostRepository postRepository;
     private final ChatService chatService;
+    private BuyerTrustService buyerTrustService;
     @PersistenceContext private EntityManager entityManager;
+
+    @Autowired(required = false)
+    public void setBuyerTrustService(BuyerTrustService buyerTrustService) {
+        this.buyerTrustService = buyerTrustService;
+    }
 
     @Scheduled(fixedRateString = "${app.negotiation.expiration-interval-ms}")
     @Transactional
@@ -58,18 +67,25 @@ public class NegotiationExpirationScheduler {
             negotiation.setStatus(NegotiationStatus.EXPIRED);
             negotiationRepository.save(negotiation);
 
+            if (buyerTrustService != null && negotiation.getBuyer() != null) {
+                buyerTrustService.recordPaymentTimeoutViolation(
+                        negotiation.getBuyer().getId(),
+                        BuyerAbuseEventType.NEGOTIATION_ACCEPTED_EXPIRED,
+                        "NEGOTIATION",
+                        negotiation.getId(),
+                        "Thỏa thuận chốt giá hết hạn do người mua không thanh toán đúng hạn");
+            }
+
             if ("RESERVED".equals(post.getStatus())) {
                 post.setStatus("ACTIVE");
                 postRepository.save(post);
-
-                // Notify seller
-                chatService.sendSystemMessage(post.getId(), negotiation.getBuyer().getId(),
-                        String.format("{\"type\":\"SYSTEM\", \"message\":\"Thương lượng giá với %s đã hết hạn do người mua không thanh toán đúng hạn. Sản phẩm của bạn đã mở bán (ACTIVE) trở lại.\"}", negotiation.getBuyer().getEmail()));
-
-                // Notify room with updated OFFER status
-                chatService.sendSystemMessage(post.getId(), negotiation.getBuyer().getId(),
-                        NegotiationOfferPayloadBuilder.buildOfferPayload(negotiation));
             }
+
+            // Notify room with updated OFFER status
+            chatService.sendSystemMessage(post.getId(), negotiation.getBuyer().getId(),
+                    String.format("{\"type\":\"SYSTEM\", \"message\":\"Thỏa thuận giá với %s đã hết hạn do người mua không thanh toán đúng hạn.\"}", negotiation.getBuyer().getEmail()));
+            chatService.sendSystemMessage(post.getId(), negotiation.getBuyer().getId(),
+                    NegotiationOfferPayloadBuilder.buildOfferPayload(negotiation));
         }
     }
 

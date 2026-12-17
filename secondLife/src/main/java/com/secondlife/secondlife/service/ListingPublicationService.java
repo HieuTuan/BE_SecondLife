@@ -9,12 +9,9 @@ import java.util.UUID;
 
 public interface ListingPublicationService {
     static String resolveRestoredStatusForNegotiation(InspectionOrder inspection, Instant now) {
-        boolean hasActiveNegotiation = inspection != null
-                && inspection.getNegotiation() != null
-                && inspection.getNegotiation().getStatus() == NegotiationStatus.ACCEPTED
-                && inspection.getNegotiation().getExpiredAt() != null
-                && inspection.getNegotiation().getExpiredAt().isAfter(now);
-        return hasActiveNegotiation ? "RESERVED" : "ACTIVE";
+        // Under Lazy Locking, ACCEPTED negotiations never hold RESERVED on the post;
+        // posts always return to ACTIVE once an inspection lock is released.
+        return "ACTIVE";
     }
 
     void requirePublishAvailable(UUID userId);

@@ -24,6 +24,7 @@ import com.secondlife.secondlife.repository.OrderRepository;
 import com.secondlife.secondlife.repository.PostRepository;
 import com.secondlife.secondlife.repository.ShipmentRepository;
 import com.secondlife.secondlife.repository.UserRepository;
+import com.secondlife.secondlife.service.BuyerTrustService;
 import com.secondlife.secondlife.service.CommissionService;
 import com.secondlife.secondlife.service.NotificationService;
 import com.secondlife.secondlife.service.OrderBankPaymentService;
@@ -63,6 +64,12 @@ public class OrderServiceImpl implements OrderService {
     private final OrderRepository orderRepository;
     private final PostRepository postRepository;
     private final UserRepository userRepository;
+    private BuyerTrustService buyerTrustService;
+
+    @Autowired(required = false)
+    public void setBuyerTrustService(BuyerTrustService buyerTrustService) {
+        this.buyerTrustService = buyerTrustService;
+    }
     private final NegotiationRepository negotiationRepository;
     private final WalletService walletService;
     private final ShippingQuoteService shippingQuotes;
@@ -185,6 +192,10 @@ public class OrderServiceImpl implements OrderService {
 
         if (post.getUser().getId().equals(buyerId)) {
             throw new BadRequestException("You cannot buy your own post");
+        }
+
+        if (requestDTO.paymentMethod() == OrderPaymentMethod.BANK_TRANSFER && buyerTrustService != null) {
+            buyerTrustService.assertCanCreateBankTransferOrder(buyerId);
         }
 
         User buyer = userRepository.findById(buyerId)

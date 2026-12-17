@@ -230,7 +230,8 @@ class NegotiationServiceImplTest {
 
         assertEquals(NegotiationStatus.ACCEPTED, accepted.status());
         assertEquals("SELLER", accepted.proposedByRole());
-        assertEquals("RESERVED", post.getStatus());
+        // Lazy Locking: ACCEPTED keeps post ACTIVE until actual payment or funded inspection escrow
+        assertEquals("ACTIVE", post.getStatus());
         assertEquals(new BigDecimal("85"), accepted.offeredPrice());
         assertEquals(buyer.getId(), accepted.buyerId());
         assertFalse(accepted.expiredAt().isBefore(before));

@@ -175,7 +175,8 @@ class ListingPublicationServiceTest {
         inspection.setNegotiation(negotiation);
 
         service.restoreAfterInspectionReturn(inspection.getId());
-        assertEquals("RESERVED", post.getStatus());
+        // Lazy Locking: ACCEPTED negotiation does not hold RESERVED on the post
+        assertEquals("ACTIVE", post.getStatus());
         verify(posts, times(2)).save(post);
     }
 

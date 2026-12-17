@@ -7,6 +7,7 @@ import com.secondlife.secondlife.dto.response.OrderBankPaymentResponse;
 import com.secondlife.secondlife.entity.DepositRequest;
 import com.secondlife.secondlife.entity.Order;
 import com.secondlife.secondlife.enums.DepositStatus;
+import com.secondlife.secondlife.enums.BuyerAbuseEventType;
 import com.secondlife.secondlife.enums.EscrowStatus;
 import com.secondlife.secondlife.enums.NegotiationStatus;
 import com.secondlife.secondlife.enums.OrderPaymentMethod;
@@ -20,6 +21,7 @@ import com.secondlife.secondlife.repository.DepositRequestRepository;
 import com.secondlife.secondlife.repository.NegotiationRepository;
 import com.secondlife.secondlife.repository.OrderRepository;
 import com.secondlife.secondlife.repository.PostRepository;
+import com.secondlife.secondlife.service.BuyerTrustService;
 import com.secondlife.secondlife.service.FundSourceService;
 import com.secondlife.secondlife.service.OrderBankPaymentService;
 import com.secondlife.secondlife.service.PaidOrderService;
@@ -27,6 +29,7 @@ import com.secondlife.secondlife.service.WalletService;
 
 import jakarta.persistence.LockModeType;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -60,6 +63,12 @@ public class OrderBankPaymentServiceImpl implements OrderBankPaymentService {
     private final Clock clock;
     private final String bankAccountName,bankAccountNumber,bankName;
     private final SecureRandom random=new SecureRandom();
+    private BuyerTrustService buyerTrustService;
+
+    @Autowired(required = false)
+    public void setBuyerTrustService(BuyerTrustService buyerTrustService) {
+        this.buyerTrustService = buyerTrustService;
+    }
     public OrderBankPaymentServiceImpl(OrderRepository orders,PostRepository posts,NegotiationRepository negotiations,
             DepositRequestRepository requests,PaidOrderService paidOrders,WalletService wallets,SePayTransferLedger ledger,
             FundSourceService fundSourceService,
@@ -143,12 +152,23 @@ public class OrderBankPaymentServiceImpl implements OrderBankPaymentService {
         order.setStatus(OrderStatus.CANCELLED);order.setEscrowStatus(EscrowStatus.PENDING);
         order.setCancellationReasonCode(reason);
         if("PAYMENT_PENDING".equals(order.getPost().getStatus())) {
-            var negotiation=order.getNegotiation();String restored="ACTIVE";
-            if(negotiation!=null && negotiation.getStatus()==NegotiationStatus.ACCEPTED) {
-                if(negotiation.getExpiredAt()!=null && clock.instant().isBefore(negotiation.getExpiredAt())) restored="RESERVED";
-                else { negotiation.setStatus(NegotiationStatus.EXPIRED);negotiations.save(negotiation); }
+            var negotiation=order.getNegotiation();
+            if(negotiation!=null && negotiation.getStatus()==NegotiationStatus.ACCEPTED
+                    && (negotiation.getExpiredAt()==null || !clock.instant().isBefore(negotiation.getExpiredAt()))) {
+                negotiation.setStatus(NegotiationStatus.EXPIRED);
+                negotiations.save(negotiation);
             }
-            order.getPost().setStatus(restored);posts.save(order.getPost());
+            // Under Lazy Locking, an expired/cancelled bank-transfer order always restores the post to ACTIVE.
+            order.getPost().setStatus("ACTIVE");
+            posts.save(order.getPost());
+        }
+        if ("PAYMENT_EXPIRED".equals(reason) && buyerTrustService != null && order.getBuyer() != null) {
+            buyerTrustService.recordPaymentTimeoutViolation(
+                    order.getBuyer().getId(),
+                    BuyerAbuseEventType.BANK_TRANSFER_EXPIRED,
+                    "ORDER",
+                    order.getId(),
+                    "Quá hạn 15 phút thanh toán chuyển khoản VietQR");
         }
     }
     @Transactional

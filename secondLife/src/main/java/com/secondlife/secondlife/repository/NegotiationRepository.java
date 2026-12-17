@@ -81,6 +81,12 @@ public interface NegotiationRepository extends JpaRepository<Negotiation, UUID>,
             """)
     List<ChatOfferState> findChatOfferStates(@Param("ids") Collection<UUID> ids);
 
+    long countByBuyerIdAndStatusAndExpiredAtAfter(UUID buyerId, NegotiationStatus status, Instant now);
+
+    long countByBuyerIdAndCreatedAtAfter(UUID buyerId, Instant since);
+
+    List<Negotiation> findByPostIdAndStatusIn(UUID postId, Collection<NegotiationStatus> statuses);
+
     interface ChatOfferState {
         UUID getId();
         UUID getPostId();

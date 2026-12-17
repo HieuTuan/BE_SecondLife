@@ -567,7 +567,7 @@ class InspectionServiceImplWorkflowTest {
     }
 
     @Test
-    @DisplayName("WP-1f: Chốt ACCEPT kiểm định mới khóa RESERVED bài và tự động hủy đề xuất cạnh tranh khác")
+    @DisplayName("WP-1f: Chốt ACCEPT kiểm định giữ bài ACTIVE theo Full Lazy Locking cho tới khi đóng phí Escrow")
     void testSellerAcceptLocksPostAndCancelsCompetingProposals() {
         User competingBuyer = new User();
         competingBuyer.setId(UUID.randomUUID());
@@ -586,22 +586,18 @@ class InspectionServiceImplWorkflowTest {
         when(inspectionOrderRepository.findByIdForUpdate(order.getId())).thenReturn(Optional.of(order));
         when(postRepository.findByIdForUpdate(post.getId())).thenReturn(Optional.of(post));
         when(inspectionOrderRepository.findActiveByPostId(post.getId())).thenReturn(Optional.empty());
-        when(inspectionOrderRepository.findPendingProposalsByPostId(post.getId()))
-                .thenReturn(List.of(order, competingOrder));
         when(inspectionOrderRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
 
         service.respondInspection(seller.getId(), order.getId(),
                 new InspectionSellerRespondRequest("ACCEPT", null, null, true, null));
 
-        assertEquals("RESERVED", post.getStatus());
+        assertEquals("ACTIVE", post.getStatus());
         assertEquals(InspectionOrderStatus.WAITING_FEE_PAYMENT.name(), order.getStatus());
-        assertEquals(InspectionOrderStatus.CANCELLED.name(), competingOrder.getStatus());
-        verify(notificationService).notify(eq(competingBuyer.getId()), any(), any(),
-                eq(NotificationType.INSPECTION), eq(competingOrder.getId()), any(), any());
+        assertEquals(InspectionOrderStatus.WAITING_SELLER_APPROVAL.name(), competingOrder.getStatus());
     }
 
     @Test
-    @DisplayName("WP-1g: Buyer ACCEPT đề xuất lại cũng khóa RESERVED bài và hủy đề xuất cạnh tranh khác")
+    @DisplayName("WP-1g: Buyer ACCEPT đề xuất lại giữ bài ACTIVE theo Full Lazy Locking cho tới khi đóng phí Escrow")
     void testBuyerAcceptLocksPostAndCancelsCompetingProposals() {
         User competingBuyer = new User();
         competingBuyer.setId(UUID.randomUUID());
@@ -620,18 +616,14 @@ class InspectionServiceImplWorkflowTest {
         when(inspectionOrderRepository.findByIdForUpdate(order.getId())).thenReturn(Optional.of(order));
         when(postRepository.findByIdForUpdate(post.getId())).thenReturn(Optional.of(post));
         when(inspectionOrderRepository.findActiveByPostId(post.getId())).thenReturn(Optional.empty());
-        when(inspectionOrderRepository.findPendingProposalsByPostId(post.getId()))
-                .thenReturn(List.of(order, competingOrder));
         when(inspectionOrderRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
 
         service.respondInspectionByBuyer(buyer.getId(), order.getId(),
                 new InspectionBuyerRespondRequest("ACCEPT", null, true, null));
 
-        assertEquals("RESERVED", post.getStatus());
+        assertEquals("ACTIVE", post.getStatus());
         assertEquals(InspectionOrderStatus.WAITING_FEE_PAYMENT.name(), order.getStatus());
-        assertEquals(InspectionOrderStatus.CANCELLED.name(), competingOrder.getStatus());
-        verify(notificationService).notify(eq(competingBuyer.getId()), any(), any(),
-                eq(NotificationType.INSPECTION), eq(competingOrder.getId()), any(), any());
+        assertEquals(InspectionOrderStatus.WAITING_BUYER_APPROVAL.name(), competingOrder.getStatus());
     }
 
     @Test

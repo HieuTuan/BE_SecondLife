@@ -17,6 +17,7 @@ import com.secondlife.secondlife.mapper.NegotiationMapper;
 import com.secondlife.secondlife.repository.NegotiationRepository;
 import com.secondlife.secondlife.repository.PostRepository;
 import com.secondlife.secondlife.repository.UserRepository;
+import com.secondlife.secondlife.service.BuyerTrustService;
 import com.secondlife.secondlife.service.ChatService;
 import com.secondlife.secondlife.service.NegotiationService;
 import com.secondlife.secondlife.service.NotificationService;
@@ -60,6 +61,12 @@ public class NegotiationServiceImpl implements NegotiationService {
     private final int maxRejections;
     private final long acceptedTtlHours;
     private final long pendingTtlHours;
+    private BuyerTrustService buyerTrustService;
+
+    @Autowired(required = false)
+    public void setBuyerTrustService(BuyerTrustService buyerTrustService) {
+        this.buyerTrustService = buyerTrustService;
+    }
 
     public NegotiationServiceImpl(NegotiationRepository negotiationRepository, PostRepository postRepository,
                                   UserRepository userRepository, ChatService chatService,
@@ -114,6 +121,10 @@ public class NegotiationServiceImpl implements NegotiationService {
 
         if (post.getUser().getId().equals(buyerId)) {
             throw new BadRequestException("You cannot negotiate your own post");
+        }
+
+        if (buyerTrustService != null) {
+            buyerTrustService.assertCanCreateNegotiationOffer(buyerId);
         }
 
         User buyer = userRepository.findById(buyerId)
@@ -246,35 +257,17 @@ public class NegotiationServiceImpl implements NegotiationService {
 
         expireIfPendingTimedOut(negotiation);
 
+        if (buyerTrustService != null && negotiation.getBuyer() != null) {
+            buyerTrustService.assertCanAcceptNegotiationAsBuyer(negotiation.getBuyer().getId());
+        }
+
         negotiation.setStatus(NegotiationStatus.ACCEPTED);
         negotiation.setExpiredAt(Instant.now().plus(acceptedTtlHours, ChronoUnit.HOURS));
 
         negotiation = negotiationRepository.save(negotiation);
 
-        post.setStatus("RESERVED");
-        postRepository.save(post);
-
-        List<Negotiation> otherPending = negotiationRepository.findByPostIdAndStatus(post.getId(), NegotiationStatus.PENDING);
-        for (Negotiation other : otherPending) {
-            if (!other.getId().equals(negotiation.getId())) {
-                other.setStatus(NegotiationStatus.REJECTED);
-                negotiationRepository.save(other);
-                sendOfferSystemMessage(other);
-
-                if (notificationService != null && other.getBuyer() != null) {
-                    notificationService.notify(
-                            other.getBuyer().getId(),
-                            "Đề xuất giá bị từ chối",
-                            "Đề xuất giá cho \"" + post.getTitle() + "\" đã bị từ chối do người bán chấp nhận ưu đãi khác.",
-                            NotificationType.NEGOTIATION,
-                            other.getId(),
-                            "NEGOTIATION",
-                            "/posts/" + post.getId()
-                    );
-                }
-            }
-        }
-
+        // Lazy Locking: ACCEPTED grants a 24h private price offer for this buyer,
+        // while keeping the post ACTIVE until actual payment or funded inspection escrow.
         sendOfferSystemMessage(negotiation);
 
         if (notificationService != null) {
@@ -282,7 +275,9 @@ public class NegotiationServiceImpl implements NegotiationService {
                 notificationService.notify(
                         post.getUser().getId(),
                         "Đề xuất giá được chấp nhận",
-                        "Người mua đã chấp nhận mức giá " + negotiation.getOfferedPrice() + " VND cho bài đăng \"" + post.getTitle() + "\"!",
+                        "Người mua đã chấp nhận mức giá " + negotiation.getOfferedPrice()
+                                + " VND cho bài đăng \"" + post.getTitle()
+                                + "\". Sản phẩm vẫn mở bán cho đến khi người mua thanh toán hoặc đóng phí kiểm định.",
                         NotificationType.NEGOTIATION,
                         negotiation.getId(),
                         "NEGOTIATION",
@@ -292,7 +287,10 @@ public class NegotiationServiceImpl implements NegotiationService {
                 notificationService.notify(
                         negotiation.getBuyer().getId(),
                         "Đề xuất giá được chấp nhận",
-                        "Người bán đã chấp nhận mức giá " + negotiation.getOfferedPrice() + " VND cho bài đăng \"" + post.getTitle() + "\"!",
+                        "Người bán đã chấp nhận mức giá " + negotiation.getOfferedPrice()
+                                + " VND cho bài đăng \"" + post.getTitle()
+                                + "\" (hiệu lực " + acceptedTtlHours
+                                + " giờ). Sản phẩm chưa được giữ chỗ cho đến khi bạn thanh toán hoặc đóng phí kiểm định.",
                         NotificationType.NEGOTIATION,
                         negotiation.getId(),
                         "NEGOTIATION",
