@@ -122,4 +122,21 @@ public interface PostRepository extends JpaRepository<Post, UUID>, JpaSpecificat
     long countByStatus(String status);
 
     long countByStatusNot(String status);
+
+    @Query("""
+        select p from Post p
+        where p.status in ('ACTIVE', 'SOLD')
+          and p.price is not null and p.price > 0
+          and p.createdAt >= :since
+          and (:excludePostId is null or p.id <> :excludePostId)
+          and ((:itemId is not null and p.itemId = :itemId)
+               or (:categoryId is not null and p.categoryId = :categoryId))
+        order by p.createdAt desc
+    """)
+    List<Post> findComparableListings(
+            @Param("itemId") UUID itemId,
+            @Param("categoryId") UUID categoryId,
+            @Param("excludePostId") UUID excludePostId,
+            @Param("since") Instant since,
+            Pageable pageable);
 }

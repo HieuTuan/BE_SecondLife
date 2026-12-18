@@ -11,4 +11,5 @@ public interface AiPriceEstimateRepository extends JpaRepository<AiPriceEstimate
     Optional<AiPriceEstimate> findByListingIdAndRequestId(UUID listingId, UUID requestId);
     Optional<AiPriceEstimate> findFirstByListingIdOrderByCreatedAtDescIdDesc(UUID listingId);
     Page<AiPriceEstimate> findByListingIdOrderByCreatedAtDescIdDesc(UUID listingId, Pageable pageable);
+    Page<AiPriceEstimate> findAllByOrderByCreatedAtDescIdDesc(Pageable pageable);
 }

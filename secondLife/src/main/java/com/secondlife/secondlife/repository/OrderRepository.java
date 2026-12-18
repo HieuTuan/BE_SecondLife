@@ -280,6 +280,21 @@ public interface OrderRepository extends JpaRepository<Order, UUID>, RefreshOper
 
     long countByBuyerIdAndCreatedAtAfter(UUID buyerId, Instant since);
 
+    @Query("""
+        select o from Order o join fetch o.post p
+        where o.status = com.secondlife.secondlife.enums.OrderStatus.COMPLETED
+          and o.createdAt >= :since
+          and o.finalPrice is not null and o.finalPrice > 0
+          and ((:itemId is not null and p.itemId = :itemId)
+               or (:categoryId is not null and p.categoryId = :categoryId))
+        order by o.createdAt desc
+    """)
+    List<Order> findCompletedComparables(
+            @Param("itemId") UUID itemId,
+            @Param("categoryId") UUID categoryId,
+            @Param("since") Instant since,
+            Pageable pageable);
+
     interface AdminOrderStatsProjection {
         long getTotalOrders();
         long getConfirmedOrders();

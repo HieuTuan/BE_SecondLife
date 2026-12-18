@@ -118,6 +118,17 @@ public class CatalogServiceImpl implements CatalogService {
         boolean supported = request.inspectionSupported() != null ? request.inspectionSupported() : defaultSupported;
         item.setInspectionSupported(supported);
         item.setMandatoryHighValueInspection(supported);
+        if (request.pricingRegime() != null) {
+            item.setPricingRegime(request.pricingRegime());
+        } else if (item.getPricingRegime() == null) {
+            item.setPricingRegime(com.secondlife.secondlife.enums.ValuationPricingRegime.STANDARD_DEPRECIATION);
+        }
+        if (request.annualDepreciationRate() != null) {
+            item.setAnnualDepreciationRate(request.annualDepreciationRate());
+        } else if (request.pricingRegime() != null
+                && request.pricingRegime() != com.secondlife.secondlife.enums.ValuationPricingRegime.STANDARD_DEPRECIATION) {
+            item.setAnnualDepreciationRate(null);
+        }
     }
     @CacheEvict(value = {"catalog:categories", "catalog:items"}, allEntries = true)
     @Transactional
