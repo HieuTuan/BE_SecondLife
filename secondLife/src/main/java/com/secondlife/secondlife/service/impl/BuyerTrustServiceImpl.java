@@ -26,9 +26,15 @@ import com.secondlife.secondlife.repository.UserRepository;
 import com.secondlife.secondlife.service.BuyerAntiSpamPolicyService;
 import com.secondlife.secondlife.service.BuyerTrustService;
 import com.secondlife.secondlife.service.NotificationService;
+import jakarta.persistence.criteria.Join;
+import jakarta.persistence.criteria.JoinType;
+import jakarta.persistence.criteria.Predicate;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -296,8 +302,42 @@ public class BuyerTrustServiceImpl implements BuyerTrustService {
             String query,
             Pageable pageable) {
         Instant now = Instant.now();
-        String trimmed = query != null ? query.trim() : null;
-        return trustProfileRepository.searchProfiles(riskLevel, flaggedOnly, cooldownOnly, now, trimmed, pageable)
+        String trimmed = query != null ? query.trim().toLowerCase() : "";
+        Specification<BuyerTrustProfile> spec = (root, cq, cb) -> {
+            List<Predicate> predicates = new java.util.ArrayList<>();
+            if (riskLevel != null) {
+                predicates.add(cb.equal(root.get("riskLevel"), riskLevel));
+            }
+            if (flaggedOnly) {
+                predicates.add(cb.isTrue(root.get("fraudFlagged")));
+            }
+            if (cooldownOnly) {
+                predicates.add(cb.and(
+                        cb.isNotNull(root.get("cooldownUntil")),
+                        cb.greaterThan(root.get("cooldownUntil"), now)
+                ));
+            }
+            if (!trimmed.isEmpty()) {
+                String pattern = "%" + trimmed + "%";
+                Join<Object, Object> userJoin = root.join("user", JoinType.INNER);
+                Join<Object, Object> profileJoin = userJoin.join("profile", JoinType.LEFT);
+                predicates.add(cb.or(
+                        cb.like(cb.lower(userJoin.get("email")), pattern),
+                        cb.like(cb.lower(cb.coalesce(profileJoin.get("fullName"), "")), pattern)
+                ));
+            }
+            return cb.and(predicates.toArray(new Predicate[0]));
+        };
+        Pageable sortedPageable = pageable.getSort().isSorted()
+                ? pageable
+                : PageRequest.of(
+                        pageable.getPageNumber(),
+                        pageable.getPageSize(),
+                        Sort.by(
+                                Sort.Order.desc("fraudFlagged"),
+                                Sort.Order.asc("trustScore"),
+                                Sort.Order.desc("updatedAt")));
+        return trustProfileRepository.findAll(spec, sortedPageable)
                 .map(profile -> mapper.toAdminSummary(profile, now));
     }
 

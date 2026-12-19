@@ -285,12 +285,23 @@ public interface OrderRepository extends JpaRepository<Order, UUID>, RefreshOper
         where o.status = com.secondlife.secondlife.enums.OrderStatus.COMPLETED
           and o.createdAt >= :since
           and o.finalPrice is not null and o.finalPrice > 0
-          and ((:itemId is not null and p.itemId = :itemId)
-               or (:categoryId is not null and p.categoryId = :categoryId))
+          and p.itemId = :itemId
         order by o.createdAt desc
     """)
-    List<Order> findCompletedComparables(
+    List<Order> findCompletedComparablesByItem(
             @Param("itemId") UUID itemId,
+            @Param("since") Instant since,
+            Pageable pageable);
+
+    @Query("""
+        select o from Order o join fetch o.post p
+        where o.status = com.secondlife.secondlife.enums.OrderStatus.COMPLETED
+          and o.createdAt >= :since
+          and o.finalPrice is not null and o.finalPrice > 0
+          and p.categoryId = :categoryId
+        order by o.createdAt desc
+    """)
+    List<Order> findCompletedComparablesByCategory(
             @Param("categoryId") UUID categoryId,
             @Param("since") Instant since,
             Pageable pageable);

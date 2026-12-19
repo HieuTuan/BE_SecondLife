@@ -4,5 +4,6 @@ public enum AccountStatus {
     ACTIVE,
     LOCKED,
     DISABLED,
-    PENDING_VERIFICATION
+    PENDING_VERIFICATION,
+    DELETED
 }

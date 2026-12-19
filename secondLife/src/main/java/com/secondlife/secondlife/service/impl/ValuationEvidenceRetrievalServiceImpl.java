@@ -234,8 +234,9 @@ public class ValuationEvidenceRetrievalServiceImpl implements ValuationEvidenceR
         Map<UUID, ComparableSample> byPostId = new LinkedHashMap<>();
         Instant now = Instant.now();
 
-        List<Order> completedOrders = orderRepository.findCompletedComparables(
-                query.itemId(), query.categoryId(), since, PageRequest.of(0, 40));
+        List<Order> completedOrders = query.itemId() != null
+                ? orderRepository.findCompletedComparablesByItem(query.itemId(), since, PageRequest.of(0, 40))
+                : orderRepository.findCompletedComparablesByCategory(query.categoryId(), since, PageRequest.of(0, 40));
         for (Order order : completedOrders) {
             Post p = order.getPost();
             if (p == null || order.getFinalPrice() == null || order.getFinalPrice().signum() <= 0) continue;
@@ -254,9 +255,11 @@ public class ValuationEvidenceRetrievalServiceImpl implements ValuationEvidenceR
                     totalW));
         }
 
-        List<Post> listings = postRepository.findComparableListings(
-                query.itemId(), query.categoryId(), query.excludePostId(), since, PageRequest.of(0, 40));
+        List<Post> listings = query.itemId() != null
+                ? postRepository.findComparableListingsByItem(query.itemId(), since, PageRequest.of(0, 40))
+                : postRepository.findComparableListingsByCategory(query.categoryId(), since, PageRequest.of(0, 40));
         for (Post p : listings) {
+            if (query.excludePostId() != null && query.excludePostId().equals(p.getId())) continue;
             if (byPostId.containsKey(p.getId()) || p.getPrice() == null || p.getPrice().signum() <= 0) continue;
             double matchW = computeMatchWeight(query.itemId(), normBrand, queryTokens, p.getItemId(), p.getBrand(), p.getTitle());
             if (matchW <= 0) continue;

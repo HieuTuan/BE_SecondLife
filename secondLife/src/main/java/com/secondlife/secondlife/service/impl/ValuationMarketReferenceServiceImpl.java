@@ -21,14 +21,19 @@ import com.secondlife.secondlife.repository.PostRepository;
 import com.secondlife.secondlife.repository.ValuationMarketReferenceRepository;
 import com.secondlife.secondlife.service.ValuationMarketReferenceService;
 import lombok.RequiredArgsConstructor;
+import jakarta.persistence.criteria.Predicate;
 import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -57,16 +62,46 @@ public class ValuationMarketReferenceServiceImpl implements ValuationMarketRefer
             boolean activeOnly,
             String q,
             Pageable pageable) {
-        String query = q == null ? null : q.trim();
-        Page<ValuationMarketReference> page = referenceRepository.searchAdmin(
-                categoryId, itemId, regime, activeOnly, query, pageable);
+        String query = q == null ? "" : q.trim().toLowerCase();
+        Specification<ValuationMarketReference> spec = (root, cq, cb) -> {
+            List<Predicate> predicates = new ArrayList<>();
+            if (categoryId != null) {
+                predicates.add(cb.equal(root.get("categoryId"), categoryId));
+            }
+            if (itemId != null) {
+                predicates.add(cb.equal(root.get("itemId"), itemId));
+            }
+            if (regime != null) {
+                predicates.add(cb.equal(root.get("pricingRegime"), regime));
+            }
+            if (activeOnly) {
+                predicates.add(cb.isTrue(root.get("active")));
+            }
+            if (!query.isEmpty()) {
+                String pattern = "%" + query + "%";
+                predicates.add(cb.or(
+                        cb.like(cb.lower(cb.coalesce(root.get("brand"), "")), pattern),
+                        cb.like(cb.lower(root.get("modelKeyword")), pattern),
+                        cb.like(cb.lower(cb.coalesce(root.get("searchKeywords"), "")), pattern),
+                        cb.like(cb.lower(root.get("sourceName")), pattern)
+                ));
+            }
+            return cb.and(predicates.toArray(new Predicate[0]));
+        };
+        Pageable sortedPageable = pageable.getSort().isSorted()
+                ? pageable
+                : PageRequest.of(pageable.getPageNumber(), pageable.getPageSize(), Sort.by(Sort.Direction.DESC, "updatedAt"));
+        Page<ValuationMarketReference> page = referenceRepository.findAll(spec, sortedPageable);
 
         Map<UUID, Category> catMap = loadCategories(page.getContent().stream()
                 .map(ValuationMarketReference::getCategoryId).filter(Objects::nonNull).collect(Collectors.toSet()));
         Map<UUID, Item> itemMap = loadItems(page.getContent().stream()
                 .map(ValuationMarketReference::getItemId).filter(Objects::nonNull).collect(Collectors.toSet()));
 
-        return page.map(ref -> toResponse(ref, catMap.get(ref.getCategoryId()), itemMap.get(ref.getItemId())));
+        return page.map(ref -> toResponse(
+                ref,
+                ref.getCategoryId() == null ? null : catMap.get(ref.getCategoryId()),
+                ref.getItemId() == null ? null : itemMap.get(ref.getItemId())));
     }
 
     @Override
@@ -123,7 +158,7 @@ public class ValuationMarketReferenceServiceImpl implements ValuationMarketRefer
                 .filter(Objects::nonNull)
                 .collect(Collectors.toSet());
         Map<UUID, Post> postMap = listingIds.isEmpty()
-                ? Map.of()
+                ? Collections.emptyMap()
                 : postRepository.findAllById(listingIds).stream()
                         .collect(Collectors.toMap(Post::getId, Function.identity()));
         Set<UUID> itemIds = postMap.values().stream()
@@ -133,7 +168,7 @@ public class ValuationMarketReferenceServiceImpl implements ValuationMarketRefer
         Map<UUID, Item> itemMap = loadItems(itemIds);
 
         return page.map(est -> {
-            Post post = postMap.get(est.getListingId());
+            Post post = est.getListingId() == null ? null : postMap.get(est.getListingId());
             Item item = post != null && post.getItemId() != null ? itemMap.get(post.getItemId()) : null;
             List<ValuationEvidenceItemResponse> evidences = aiPriceEstimationMapper.parseEvidences(est.getEvidenceJson());
             return AdminValuationAuditLogResponse.builder()
@@ -278,13 +313,13 @@ public class ValuationMarketReferenceServiceImpl implements ValuationMarketRefer
     }
 
     private Map<UUID, Category> loadCategories(Set<UUID> ids) {
-        if (ids.isEmpty()) return Map.of();
+        if (ids.isEmpty()) return Collections.emptyMap();
         return categoryRepository.findAllById(ids).stream()
                 .collect(Collectors.toMap(Category::getId, Function.identity()));
     }
 
     private Map<UUID, Item> loadItems(Set<UUID> ids) {
-        if (ids.isEmpty()) return Map.of();
+        if (ids.isEmpty()) return Collections.emptyMap();
         return itemRepository.findAllById(ids).stream()
                 .collect(Collectors.toMap(Item::getId, Function.identity()));
     }
