@@ -19,6 +19,7 @@ import com.secondlife.secondlife.repository.NegotiationRepository;
 import com.secondlife.secondlife.repository.PostRepository;
 import com.secondlife.secondlife.repository.UserRepository;
 import com.secondlife.secondlife.service.BuyerTrustService;
+import com.secondlife.secondlife.service.ChatService;
 import com.secondlife.secondlife.service.InspectionEscrowService;
 import com.secondlife.secondlife.service.InspectionFeeSettlementService;
 import com.secondlife.secondlife.service.NotificationService;
@@ -50,6 +51,7 @@ public class InspectionEscrowServiceImpl implements InspectionEscrowService {
     private final InspectionFeeSettlementService feeSettlementService;
     private BuyerTrustService buyerTrustService;
     private NegotiationRepository negotiationRepository;
+    private ChatService chatService;
 
     @Autowired(required = false)
     public void setBuyerTrustService(BuyerTrustService buyerTrustService) {
@@ -59,6 +61,11 @@ public class InspectionEscrowServiceImpl implements InspectionEscrowService {
     @Autowired(required = false)
     public void setNegotiationRepository(NegotiationRepository negotiationRepository) {
         this.negotiationRepository = negotiationRepository;
+    }
+
+    @Autowired(required = false)
+    public void setChatService(ChatService chatService) {
+        this.chatService = chatService;
     }
 
     public InspectionEscrowServiceImpl(InspectionOrderRepository inspectionOrderRepository,
@@ -240,52 +247,29 @@ public class InspectionEscrowServiceImpl implements InspectionEscrowService {
 
     private void freezeLinkedNegotiationAndCancelCompeting(InspectionOrder fundedOrder, Post post) {
         UUID linkedNegId = fundedOrder.getNegotiation() != null ? fundedOrder.getNegotiation().getId() : null;
-        if (negotiationRepository != null) {
-            if (fundedOrder.getNegotiation() != null
-                    && fundedOrder.getNegotiation().getStatus() == NegotiationStatus.ACCEPTED) {
-                Negotiation linked = fundedOrder.getNegotiation();
-                linked.setExpiredAt(Instant.now().plus(7, ChronoUnit.DAYS));
-                negotiationRepository.save(linked);
-            }
-            List<Negotiation> competingNegotiations = negotiationRepository.findByPostIdAndStatusIn(
-                    post.getId(), List.of(NegotiationStatus.PENDING, NegotiationStatus.ACCEPTED));
-            for (Negotiation other : competingNegotiations) {
-                if (other.getId().equals(linkedNegId)) {
-                    continue;
-                }
-                other.setStatus(NegotiationStatus.REJECTED);
-                negotiationRepository.save(other);
-                if (notificationService != null && other.getBuyer() != null) {
-                    notificationService.notify(
-                            other.getBuyer().getId(),
-                            "Đề xuất giá đã đóng",
-                            "Sản phẩm \"" + post.getTitle() + "\" đã được người mua khác đóng phí kiểm định giữ chỗ.",
-                            NotificationType.NEGOTIATION,
-                            other.getId(),
-                            "NEGOTIATION",
-                            "/posts/" + post.getId());
-                }
-            }
+        if (negotiationRepository != null && fundedOrder.getNegotiation() != null
+                && fundedOrder.getNegotiation().getStatus() == NegotiationStatus.ACCEPTED) {
+            Negotiation linked = fundedOrder.getNegotiation();
+            linked.setExpiredAt(Instant.now().plus(7, ChronoUnit.DAYS));
+            negotiationRepository.save(linked);
         }
-
-        List<InspectionOrder> competingInspections = inspectionOrderRepository.findByPostIdAndStatusIn(
-                post.getId(), List.of("WAITING_SELLER_APPROVAL", "WAITING_FEE_PAYMENT"));
-        for (InspectionOrder other : competingInspections) {
-            if (other.getId().equals(fundedOrder.getId())) {
-                continue;
-            }
-            other.setStatus("CANCELLED");
-            inspectionOrderRepository.save(other);
-            if (notificationService != null && other.getBuyer() != null) {
-                notificationService.notify(
-                        other.getBuyer().getId(),
-                        "Yêu cầu kiểm định đã đóng",
-                        "Sản phẩm \"" + post.getTitle() + "\" đã được người mua khác đóng phí kiểm định trước.",
-                        NotificationType.INSPECTION,
-                        other.getId(),
-                        "INSPECTION_ORDER",
-                        "/buyer/inspections/" + other.getId());
-            }
-        }
+        CompetingOfferCleanup.closeCompetingNegotiations(
+                negotiationRepository,
+                notificationService,
+                chatService,
+                post,
+                linkedNegId,
+                true,
+                "Đề xuất giá đã đóng",
+                "Sản phẩm \"" + post.getTitle() + "\" đã được người mua khác đóng phí kiểm định giữ chỗ.",
+                "Thỏa thuận giá đã tự động đóng vì sản phẩm đã được người mua khác đóng phí kiểm định giữ chỗ.");
+        CompetingOfferCleanup.cancelCompetingUnpaidInspections(
+                inspectionOrderRepository,
+                notificationService,
+                post,
+                fundedOrder.getId(),
+                true,
+                "Yêu cầu kiểm định đã đóng",
+                "Sản phẩm \"" + post.getTitle() + "\" đã được người mua khác đóng phí kiểm định trước.");
     }
 }

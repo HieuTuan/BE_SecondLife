@@ -139,6 +139,14 @@ public interface InspectionOrderRepository extends JpaRepository<InspectionOrder
     boolean existsPendingProposalByPostAndBuyer(@Param("postId") UUID postId, @Param("buyerId") UUID buyerId);
 
     @Query("""
+            SELECT COUNT(o) > 0 FROM InspectionOrder o
+            WHERE o.post.id = :postId
+              AND o.buyer.id = :buyerId
+              AND o.status NOT IN ('CANCELLED', 'FAILED', 'PAYMENT_EXPIRED', 'COMPLETED', 'REJECTED')
+            """)
+    boolean existsOpenInspectionByPostAndBuyer(@Param("postId") UUID postId, @Param("buyerId") UUID buyerId);
+
+    @Query("""
             SELECT COUNT(o) FROM InspectionOrder o
             WHERE o.post.id = :postId
               AND o.status IN ('WAITING_SELLER_APPROVAL', 'WAITING_BUYER_APPROVAL', 'WAITING_FEE_PAYMENT')

@@ -298,6 +298,10 @@ public class InspectionServiceImpl implements InspectionService {
         if (inspectionOrderRepository.existsPendingProposalByPostAndBuyer(post.getId(), buyerId)) {
             throw new ConflictException("Bạn đã có yêu cầu kiểm định đang chờ phản hồi cho sản phẩm này.");
         }
+        if (hasActivePendingNegotiation(post.getId(), buyerId)) {
+            throw new ConflictException(
+                    "Bạn đang có đề xuất trả giá chờ phản hồi cho sản phẩm này. Vui lòng chờ người bán duyệt hoặc hủy đề xuất trả giá trước khi gửi yêu cầu kiểm định.");
+        }
 
         // Chỉ cho phép người mua yêu cầu tái kiểm định nếu đã quá 60 ngày kể từ lần đạt kiểm định gần nhất
         var latestPassedInspection = inspectionOrderRepository.findLatestListingInspections(List.of(post.getId()))
@@ -2530,10 +2534,22 @@ public class InspectionServiceImpl implements InspectionService {
                 .build();
     }
 
+    private boolean hasActivePendingNegotiation(UUID postId, UUID buyerId) {
+        if (postId == null || buyerId == null || negotiationRepository == null) {
+            return false;
+        }
+        Instant now = Instant.now();
+        List<Negotiation> pending = negotiationRepository.findByPostIdAndBuyerIdAndStatusIn(
+                postId, buyerId, List.of(NegotiationStatus.PENDING));
+        return pending != null && pending.stream()
+                .anyMatch(n -> n.getExpiredAt() == null || !n.getExpiredAt().isBefore(now));
+    }
+
     private InspectionProposalContextResponse buildProposalContext(Post post, UUID postId, UUID viewerBuyerId) {
         long otherPending = inspectionOrderRepository.countOtherPendingProposalsByPost(postId, viewerBuyerId);
         boolean buyerAlreadyProposed = viewerBuyerId != null
                 && inspectionOrderRepository.existsPendingProposalByPostAndBuyer(postId, viewerBuyerId);
+        boolean buyerHasPendingNegotiation = hasActivePendingNegotiation(postId, viewerBuyerId);
         Item item = post != null ? post.getItem() : null;
         boolean inspectionSupported = item == null || item.isInspectionSupported();
         String itemName = item != null ? item.getName() : null;
@@ -2541,6 +2557,7 @@ public class InspectionServiceImpl implements InspectionService {
                 .postId(postId)
                 .otherPendingProposalsCount(otherPending)
                 .buyerAlreadyProposedOnPost(buyerAlreadyProposed)
+                .buyerHasPendingNegotiation(buyerHasPendingNegotiation)
                 .inspectionSupported(inspectionSupported)
                 .itemName(itemName)
                 .build();

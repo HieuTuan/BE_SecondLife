@@ -1,11 +1,8 @@
 package com.secondlife.secondlife.service.impl;
 
-import com.secondlife.secondlife.entity.InspectionOrder;
-import com.secondlife.secondlife.entity.Negotiation;
 import com.secondlife.secondlife.entity.Order;
 import com.secondlife.secondlife.enums.EscrowStatus;
 import com.secondlife.secondlife.enums.NegotiationStatus;
-import com.secondlife.secondlife.enums.NotificationType;
 import com.secondlife.secondlife.enums.OrderStatus;
 import com.secondlife.secondlife.repository.InspectionOrderRepository;
 import com.secondlife.secondlife.repository.NegotiationRepository;
@@ -13,6 +10,7 @@ import com.secondlife.secondlife.repository.OrderRepository;
 import com.secondlife.secondlife.repository.PostRepository;
 import com.secondlife.secondlife.repository.UserRepository;
 import com.secondlife.secondlife.service.BuyerTrustService;
+import com.secondlife.secondlife.service.ChatService;
 import com.secondlife.secondlife.service.NotificationService;
 import com.secondlife.secondlife.service.PaidOrderService;
 import com.secondlife.secondlife.service.SellerReputationService;
@@ -22,7 +20,6 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
-import java.util.List;
 import java.util.UUID;
 @Service("paidOrderService")
 public class PaidOrderServiceImpl implements PaidOrderService {
@@ -36,6 +33,7 @@ public class PaidOrderServiceImpl implements PaidOrderService {
     private final UserRepository userRepository;
     private final InspectionOrderRepository inspectionOrderRepository;
     private BuyerTrustService buyerTrustService;
+    private ChatService chatService;
 
     public PaidOrderServiceImpl(
             OrderRepository orderRepository,
@@ -76,6 +74,11 @@ public class PaidOrderServiceImpl implements PaidOrderService {
     public void setBuyerTrustService(BuyerTrustService buyerTrustService) {
         this.buyerTrustService = buyerTrustService;
     }
+
+    @Autowired(required = false)
+    public void setChatService(ChatService chatService) {
+        this.chatService = chatService;
+    }
     @Transactional(propagation=Propagation.MANDATORY)
     public void complete(Order order,boolean useWallet) {
         complete(order, useWallet, true);
@@ -113,43 +116,25 @@ public class PaidOrderServiceImpl implements PaidOrderService {
         }
 
         // Lazy Locking cleanup: close competing open negotiations & unpaid inspection requests on this sold post
-        List<Negotiation> otherOffers = negotiationRepository.findByPostIdAndStatusIn(
-                post.getId(), List.of(NegotiationStatus.PENDING, NegotiationStatus.ACCEPTED));
-        for (Negotiation other : otherOffers) {
-            if (other.getId().equals(winningNegotiationId)) {
-                continue;
-            }
-            other.setStatus(NegotiationStatus.REJECTED);
-            negotiationRepository.save(other);
-            if (sendNotifications && notificationService != null && other.getBuyer() != null) {
-                notificationService.notify(
-                        other.getBuyer().getId(),
-                        "Sản phẩm đã được bán",
-                        "Sản phẩm \"" + post.getTitle() + "\" đã được người mua khác thanh toán.",
-                        NotificationType.NEGOTIATION,
-                        other.getId(),
-                        "NEGOTIATION",
-                        "/posts/" + post.getId());
-            }
-        }
-        if (inspectionOrderRepository != null) {
-            List<InspectionOrder> unpaidInspections = inspectionOrderRepository.findByPostIdAndStatusIn(
-                    post.getId(), List.of("WAITING_SELLER_APPROVAL", "WAITING_FEE_PAYMENT"));
-            for (InspectionOrder unpaid : unpaidInspections) {
-                unpaid.setStatus("CANCELLED");
-                inspectionOrderRepository.save(unpaid);
-                if (sendNotifications && notificationService != null && unpaid.getBuyer() != null) {
-                    notificationService.notify(
-                            unpaid.getBuyer().getId(),
-                            "Yêu cầu kiểm định đã đóng",
-                            "Sản phẩm \"" + post.getTitle() + "\" đã được người mua khác thanh toán.",
-                            NotificationType.INSPECTION,
-                            unpaid.getId(),
-                            "INSPECTION_ORDER",
-                            "/buyer/inspections/" + unpaid.getId());
-                }
-            }
-        }
+        String closedMessage = "Sản phẩm \"" + post.getTitle() + "\" đã được người mua khác thanh toán.";
+        CompetingOfferCleanup.closeCompetingNegotiations(
+                negotiationRepository,
+                notificationService,
+                chatService,
+                post,
+                winningNegotiationId,
+                sendNotifications,
+                "Sản phẩm đã được bán",
+                closedMessage,
+                "Thỏa thuận giá đã tự động đóng vì sản phẩm đã được người mua khác thanh toán trước.");
+        CompetingOfferCleanup.cancelCompetingUnpaidInspections(
+                inspectionOrderRepository,
+                notificationService,
+                post,
+                null,
+                sendNotifications,
+                "Yêu cầu kiểm định đã đóng",
+                closedMessage);
         if (buyerTrustService != null) {
             buyerTrustService.recordCompletedOrderReward(buyerId, order.getId());
         }
