@@ -86,9 +86,9 @@ class ValuationEvidenceRetrievalServiceImplTest {
         Order o4 = completedOrder(itemId, "Daikin", "Máy lạnh Daikin Inverter 1HP", "5100000", 35);
         Order outlier = completedOrder(itemId, "Daikin", "Máy lạnh Daikin Inverter 1HP", "50000000", 1);
 
-        when(orderRepository.findCompletedComparables(any(), any(), any(), any()))
+        when(orderRepository.findCompletedComparablesByItem(any(), any(), any()))
                 .thenReturn(List.of(o1, o2, o3, o4, outlier));
-        when(postRepository.findComparableListings(any(), any(), any(), any(), any()))
+        when(postRepository.findComparableListingsByItem(any(), any(), any()))
                 .thenReturn(List.of());
         when(referenceRepository.findByActiveTrueOrderByUpdatedAtDesc()).thenReturn(List.of());
 
@@ -110,8 +110,8 @@ class ValuationEvidenceRetrievalServiceImplTest {
         item.setName("Máy pha cà phê");
         item.setPricingRegime(ValuationPricingRegime.STANDARD_DEPRECIATION);
         when(itemRepository.findById(itemId)).thenReturn(Optional.of(item));
-        when(orderRepository.findCompletedComparables(any(), any(), any(), any())).thenReturn(List.of());
-        when(postRepository.findComparableListings(any(), any(), any(), any(), any())).thenReturn(List.of());
+        when(orderRepository.findCompletedComparablesByItem(any(), any(), any())).thenReturn(List.of());
+        when(postRepository.findComparableListingsByItem(any(), any(), any())).thenReturn(List.of());
 
         ValuationMarketReference ref = new ValuationMarketReference();
         ref.setId(UUID.randomUUID());
@@ -142,8 +142,8 @@ class ValuationEvidenceRetrievalServiceImplTest {
     void tier3UsesDbCacheBeforeLiveCall() throws Exception {
         UUID itemId = UUID.randomUUID();
         when(itemRepository.findById(itemId)).thenReturn(Optional.empty());
-        when(orderRepository.findCompletedComparables(any(), any(), any(), any())).thenReturn(List.of());
-        when(postRepository.findComparableListings(any(), any(), any(), any(), any())).thenReturn(List.of());
+        when(orderRepository.findCompletedComparablesByItem(any(), any(), any())).thenReturn(List.of());
+        when(postRepository.findComparableListingsByItem(any(), any(), any())).thenReturn(List.of());
         when(referenceRepository.findByActiveTrueOrderByUpdatedAtDesc()).thenReturn(List.of());
 
         ValuationWebGroundingCache cache = new ValuationWebGroundingCache();
@@ -176,8 +176,8 @@ class ValuationEvidenceRetrievalServiceImplTest {
     void tier3EnforcesDailyQuotaGuard() {
         UUID itemId = UUID.randomUUID();
         when(itemRepository.findById(itemId)).thenReturn(Optional.empty());
-        when(orderRepository.findCompletedComparables(any(), any(), any(), any())).thenReturn(List.of());
-        when(postRepository.findComparableListings(any(), any(), any(), any(), any())).thenReturn(List.of());
+        when(orderRepository.findCompletedComparablesByItem(any(), any(), any())).thenReturn(List.of());
+        when(postRepository.findComparableListingsByItem(any(), any(), any())).thenReturn(List.of());
         when(referenceRepository.findByActiveTrueOrderByUpdatedAtDesc()).thenReturn(List.of());
         when(webCacheRepository.findByCacheKey(anyString())).thenReturn(Optional.empty());
         when(webCacheRepository.countByFetchedAtAfter(any())).thenReturn(50L);

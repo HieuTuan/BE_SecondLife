@@ -128,15 +128,24 @@ public interface PostRepository extends JpaRepository<Post, UUID>, JpaSpecificat
         where p.status in ('ACTIVE', 'SOLD')
           and p.price is not null and p.price > 0
           and p.createdAt >= :since
-          and (:excludePostId is null or p.id <> :excludePostId)
-          and ((:itemId is not null and p.itemId = :itemId)
-               or (:categoryId is not null and p.categoryId = :categoryId))
+          and p.itemId = :itemId
         order by p.createdAt desc
     """)
-    List<Post> findComparableListings(
+    List<Post> findComparableListingsByItem(
             @Param("itemId") UUID itemId,
+            @Param("since") Instant since,
+            Pageable pageable);
+
+    @Query("""
+        select p from Post p
+        where p.status in ('ACTIVE', 'SOLD')
+          and p.price is not null and p.price > 0
+          and p.createdAt >= :since
+          and p.categoryId = :categoryId
+        order by p.createdAt desc
+    """)
+    List<Post> findComparableListingsByCategory(
             @Param("categoryId") UUID categoryId,
-            @Param("excludePostId") UUID excludePostId,
             @Param("since") Instant since,
             Pageable pageable);
 }

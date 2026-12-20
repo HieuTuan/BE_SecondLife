@@ -185,7 +185,9 @@ public class UserServiceImpl implements UserService {
     @Override
     @Transactional
     public UserAdminResponse updateAdminUserStatus(UUID currentAdminId, UUID targetUserId, AdminStatusUpdateRequest request) {
-        if (request == null || request.status() == null || request.status() == AccountStatus.PENDING_VERIFICATION) {
+        if (request == null || request.status() == null
+                || request.status() == AccountStatus.PENDING_VERIFICATION
+                || request.status() == AccountStatus.DELETED) {
             throw new BadRequestException("Admin status must be ACTIVE, LOCKED or DISABLED");
         }
         roleRepository.findByCodeForUpdate(RoleCode.ADMIN.name())
