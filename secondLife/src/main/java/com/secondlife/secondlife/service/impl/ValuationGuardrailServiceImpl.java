@@ -20,10 +20,11 @@ public class ValuationGuardrailServiceImpl implements ValuationGuardrailService 
     public boolean shouldAbstain(
             ValuationEvidenceRetrievalService.ValuationEvidenceBundle bundle,
             AiValuationPolicy policy) {
-        if (bundle == null || policy == null) {
+        if (bundle == null || policy == null || !policy.isAbstainWhenInsufficientEvidence()) {
             return false;
         }
-        return policy.isAbstainWhenInsufficientEvidence() && bundle.totalEvidenceCount() == 0;
+        boolean noExternalAnchor = bundle.benchmarkCount() == 0 && bundle.webSourceCount() == 0;
+        return bundle.totalEvidenceCount() == 0 || (noExternalAnchor && !bundle.tier1AnchorEligible());
     }
 
     @Override
@@ -127,12 +128,14 @@ public class ValuationGuardrailServiceImpl implements ValuationGuardrailService 
         if (bundle == null || bundle.totalEvidenceCount() == 0) {
             return 15; // Only when abstain is disabled by admin
         }
-        int sComp = Math.min(50, bundle.comparableCount() * 15);
+        int sComp = bundle.tier1AnchorEligible()
+                ? Math.min(50, bundle.comparableCount() * 15)
+                : Math.min(10, bundle.comparableCount() * 5);
         int sBench = bundle.benchmarkCount() == 0 ? 0 : (bundle.exactBenchmarkMatch() ? 30 : 20);
         int sWeb = Math.min(20, bundle.webSourceCount() * 10);
 
         int sConsistency = 0;
-        int activeTiers = (bundle.comparableCount() > 0 ? 1 : 0)
+        int activeTiers = (bundle.tier1AnchorEligible() && bundle.comparableCount() > 0 ? 1 : 0)
                 + (bundle.benchmarkCount() > 0 ? 1 : 0)
                 + (bundle.webSourceCount() > 0 ? 1 : 0);
         if (activeTiers >= 2 && bundle.crossTierSpreadRatio() <= 0.20) {

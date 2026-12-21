@@ -32,7 +32,8 @@ public class LegacyFlywayConfiguration {
             new AppliedScript("113", "V113__terms_management_versioning_and_audit.sql", 1309711964),
             new AppliedScript("113", "V113__store_lalamove_delivery_proof.sql", 526244070),
             new AppliedScript("124", "V124__credit_purchase_revenue_and_net_profit.sql", 213771661),
-            new AppliedScript("125", "V125__platform_profit_sweeps.sql", -732274137));
+            new AppliedScript("125", "V125__platform_profit_sweeps.sql", -732274137),
+            new AppliedScript("130", "V130__shipment_packing_evidence.sql", -1205199165));
 
     @Bean
     FlywayMigrationStrategy legacyMigrationStrategy(

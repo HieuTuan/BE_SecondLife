@@ -78,6 +78,7 @@ public class OllamaAiPriceProvider implements AiPriceProvider {
 
                     BẮT BUỘC ưu tiên bám sát khối groundingEvidence (giao dịch nội sàn P25-P75, chuẩn giá hệ thống RAG, nguồn thị trường web)
                     và tôn trọng chế độ định giá (pricingRegime) nếu có trong user message:
+                    - Khi đọc groundingEvidence, luôn đối chiếu kỹ hãng, dòng máy và thông số quy mô (kg giặt, lít dung tích, HP/BTU, inch màn hình) giữa sản phẩm đang bán với từng mẫu tham chiếu; không sao chép máy móc mức giá của mẫu khác phân khúc.
                     - STANDARD_DEPRECIATION: áp dụng khấu hao hợp lý theo tuổi đời và ngoại quan, không vượt 95% giá mới tham chiếu.
                     - MARKET_INDEXED: bám sát giá thị trường gần nhất trong bằng chứng, không ép giảm giá theo năm mua.
                     - APPRECIATING_OR_COLLECTIBLE: KHÔNG áp dụng khấu hao theo năm, KHÔNG khóa trần bằng giá mua gốc, cho phép giá cao hơn giá mua cũ nếu bằng chứng thị trường hỗ trợ.

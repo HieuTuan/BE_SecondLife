@@ -110,7 +110,7 @@ public class AiValuationServiceImpl implements AiValuationService {
                     policy);
         }
 
-        // Honest Abstain: if 0 evidence across all 3 tiers & policy abstain enabled -> DO NOT consume credit!
+        // Honest Abstain: if evidence is missing or too weak across all 3 tiers & policy abstain enabled -> DO NOT consume credit!
         if (bundle != null && guardrailService != null && policy != null
                 && guardrailService.shouldAbstain(bundle, policy)) {
             AiPriceEstimate abstainedEst = new AiPriceEstimate();
@@ -124,12 +124,14 @@ public class AiValuationServiceImpl implements AiValuationService {
             abstainedEst.setPricingRegime(bundle.pricingRegime().name());
             abstainedEst.setAbstained(true);
             abstainedEst.setGuardrailApplied(true);
-            abstainedEst.setGuardrailNote("Chưa đủ dữ liệu thị trường đáng tin cậy ở cả 3 tầng nguồn. Hệ thống không trừ lượt định giá AI của bạn; vui lòng tự nhập mức giá mong muốn.");
+            abstainedEst.setGuardrailNote(bundle.totalEvidenceCount() == 0
+                    ? "Chưa đủ dữ liệu thị trường đáng tin cậy ở cả 3 tầng nguồn. Hệ thống không trừ lượt định giá AI của bạn; vui lòng tự nhập mức giá mong muốn."
+                    : "Chỉ tìm thấy ít tin tham khảo chưa đủ độ khớp/tin cậy để định giá chính xác. Hệ thống không trừ lượt định giá AI của bạn; vui lòng tự nhập mức giá mong muốn.");
             abstainedEst.setEvidenceSummary(bundle.evidenceSummary());
-            abstainedEst.setEvidenceJson("[]");
-            abstainedEst.setComparableCount(0);
-            abstainedEst.setBenchmarkCount(0);
-            abstainedEst.setWebSourceCount(0);
+            abstainedEst.setEvidenceJson(writeEvidenceJson(bundle.evidences()));
+            abstainedEst.setComparableCount(bundle.comparableCount());
+            abstainedEst.setBenchmarkCount(bundle.benchmarkCount());
+            abstainedEst.setWebSourceCount(bundle.webSourceCount());
             abstainedEst.setCreatedAt(Instant.now());
             abstainedEst = estimates.save(abstainedEst);
             return aiPriceEstimationMapper.toEstimateResponse(abstainedEst);
