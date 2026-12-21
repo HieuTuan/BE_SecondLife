@@ -40,6 +40,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 @Slf4j
 @Service
@@ -48,6 +50,11 @@ public class ValuationEvidenceRetrievalServiceImpl implements ValuationEvidenceR
 
     private static final TypeReference<List<ValuationEvidenceItemResponse>> EVIDENCE_LIST_TYPE =
             new TypeReference<>() {};
+    private static final Pattern KG_PATTERN = Pattern.compile("(?<![a-z0-9])(\\d+(?:[.,]\\d+)?)\\s*(?:kg|ki|ky)(?![a-z0-9])");
+    private static final Pattern HP_PATTERN = Pattern.compile("(?<![a-z0-9])(\\d+(?:[.,]\\d+)?)\\s*(?:hp|ngua)(?![a-z0-9])");
+    private static final Pattern BTU_PATTERN = Pattern.compile("(?<![a-z0-9])(\\d{1,2}[.,]?\\d{3}|\\d{4,6})\\s*btu(?![a-z0-9])");
+    private static final Pattern LITER_PATTERN = Pattern.compile("(?<![a-z0-9])(\\d+(?:[.,]\\d+)?)\\s*(?:lit|l)(?![a-z0-9])");
+    private static final Pattern INCH_PATTERN = Pattern.compile("(?<![a-z0-9])(\\d+(?:[.,]\\d+)?)\\s*(?:inch|in|\")(?![a-z0-9])");
 
     private final OrderRepository orderRepository;
     private final PostRepository postRepository;
@@ -70,6 +77,10 @@ public class ValuationEvidenceRetrievalServiceImpl implements ValuationEvidenceR
 
         Set<String> queryTokens = tokenize(joinParts(query.brand(), query.itemName(), query.title()));
         String normBrand = normalize(query.brand());
+        String effectiveItemName = query.itemName() != null && !query.itemName().isBlank()
+                ? query.itemName()
+                : (item != null ? item.getName() : null);
+        SpecProfile querySpec = extractSpecProfile(effectiveItemName, query.title());
 
         // --- TIER 1: Internal Comparable Sales RAG (Order COMPLETED + Post SOLD/ACTIVE) ---
         int lookbackDays = Math.max(14, policy.getComparableLookbackDays());
@@ -77,8 +88,19 @@ public class ValuationEvidenceRetrievalServiceImpl implements ValuationEvidenceR
         double halfLifeDays = regime == ValuationPricingRegime.STANDARD_DEPRECIATION ? 90.0 : 45.0;
         double lambda = Math.log(2.0) / halfLifeDays;
 
-        List<ComparableSample> rawSamples = collectTier1Samples(query, since, normBrand, queryTokens, lambda);
+        List<ComparableSample> rawSamples = collectTier1Samples(query, effectiveItemName, querySpec, since, normBrand, queryTokens, lambda);
         List<ComparableSample> filteredSamples = filterOutliersByIqr(rawSamples);
+        int strongComparableCount = (int) filteredSamples.stream()
+                .filter(s -> s.matchWeight() >= 0.70)
+                .count();
+        int completedComparableCount = (int) filteredSamples.stream().filter(ComparableSample::completedOrder).count();
+        double maxComparableMatchWeight = filteredSamples.stream()
+                .mapToDouble(ComparableSample::matchWeight)
+                .max()
+                .orElse(0.0);
+        boolean tier1Sufficient = strongComparableCount >= Math.max(1, policy.getMinComparableSamples());
+        boolean tier1StrongCompleted = completedComparableCount > 0 && maxComparableMatchWeight >= 0.75;
+        boolean tier1AnchorEligible = tier1Sufficient || tier1StrongCompleted;
 
         BigDecimal compP25 = null;
         BigDecimal compMedian = null;
@@ -161,7 +183,7 @@ public class ValuationEvidenceRetrievalServiceImpl implements ValuationEvidenceR
 
         // --- TIER 3: Conditional Last-Resort Google Search Grounding (with 5-layer rate-limit defense) ---
         boolean needsTier3 = policy.isGoogleSearchGroundingEnabled()
-                && filteredSamples.size() < policy.getMinComparableSamples()
+                && !tier1AnchorEligible
                 && !exactBenchmarkMatch;
 
         BigDecimal webMin = null;
@@ -178,9 +200,9 @@ public class ValuationEvidenceRetrievalServiceImpl implements ValuationEvidenceR
             allEvidences.addAll(tier3.sources());
         }
 
-        // --- Combine Anchors across available tiers ---
+        // --- Combine Anchors across available tiers (Option A: only eligible Tier 1 may anchor/blend) ---
         CombinedAnchor combined = combineAnchors(
-                filteredSamples.size(), policy.getMinComparableSamples(),
+                tier1Sufficient, tier1AnchorEligible,
                 compP25, compWeightedAnchor, compP75,
                 benchMin, benchMax,
                 webMin, webMax);
@@ -190,8 +212,9 @@ public class ValuationEvidenceRetrievalServiceImpl implements ValuationEvidenceR
                 compP25, compP75, benchMin, benchMax, webMin, webMax, webCacheHit);
 
         String promptBlock = buildPromptGroundingBlock(
-                regime, annualDepRate,
-                filteredSamples.size(), compP25, compWeightedAnchor, compP75,
+                regime, annualDepRate, querySpec,
+                filteredSamples.size(), completedComparableCount, tier1AnchorEligible, policy.getMinComparableSamples(),
+                compP25, compWeightedAnchor, compP75,
                 matchedRefs.size(), benchMin, benchMax, newRetailPrice,
                 webSourceCount, webMin, webMax, allEvidences);
 
@@ -199,6 +222,10 @@ public class ValuationEvidenceRetrievalServiceImpl implements ValuationEvidenceR
                 regime,
                 annualDepRate,
                 filteredSamples.size(),
+                strongComparableCount,
+                completedComparableCount,
+                round2(maxComparableMatchWeight),
+                tier1AnchorEligible,
                 matchedRefs.size(),
                 webSourceCount,
                 exactBenchmarkMatch,
@@ -224,6 +251,8 @@ public class ValuationEvidenceRetrievalServiceImpl implements ValuationEvidenceR
 
     private List<ComparableSample> collectTier1Samples(
             ValuationQuery query,
+            String effectiveItemName,
+            SpecProfile querySpec,
             Instant since,
             String normBrand,
             Set<String> queryTokens,
@@ -241,7 +270,9 @@ public class ValuationEvidenceRetrievalServiceImpl implements ValuationEvidenceR
             Post p = order.getPost();
             if (p == null || order.getFinalPrice() == null || order.getFinalPrice().signum() <= 0) continue;
             if (query.excludePostId() != null && query.excludePostId().equals(p.getId())) continue;
-            double matchW = computeMatchWeight(query.itemId(), normBrand, queryTokens, p.getItemId(), p.getBrand(), p.getTitle());
+            SpecProfile candSpec = extractSpecProfile(effectiveItemName, p.getTitle());
+            double matchW = computeMatchWeight(query.itemId(), normBrand, queryTokens, querySpec,
+                    p.getItemId(), p.getBrand(), p.getTitle(), candSpec);
             if (matchW <= 0) continue;
             long ageDays = Math.max(0, Duration.between(order.getCreatedAt(), now).toDays());
             double timeW = Math.exp(-lambda * ageDays);
@@ -261,7 +292,9 @@ public class ValuationEvidenceRetrievalServiceImpl implements ValuationEvidenceR
         for (Post p : listings) {
             if (query.excludePostId() != null && query.excludePostId().equals(p.getId())) continue;
             if (byPostId.containsKey(p.getId()) || p.getPrice() == null || p.getPrice().signum() <= 0) continue;
-            double matchW = computeMatchWeight(query.itemId(), normBrand, queryTokens, p.getItemId(), p.getBrand(), p.getTitle());
+            SpecProfile candSpec = extractSpecProfile(effectiveItemName, p.getTitle());
+            double matchW = computeMatchWeight(query.itemId(), normBrand, queryTokens, querySpec,
+                    p.getItemId(), p.getBrand(), p.getTitle(), candSpec);
             if (matchW <= 0) continue;
             long ageDays = Math.max(0, Duration.between(p.getCreatedAt(), now).toDays());
             double timeW = Math.exp(-lambda * ageDays);
@@ -383,8 +416,8 @@ public class ValuationEvidenceRetrievalServiceImpl implements ValuationEvidenceR
     }
 
     private CombinedAnchor combineAnchors(
-            int compCount,
-            int minComparableSamples,
+            boolean tier1Sufficient,
+            boolean tier1AnchorEligible,
             BigDecimal compP25,
             BigDecimal compWeighted,
             BigDecimal compP75,
@@ -394,9 +427,10 @@ public class ValuationEvidenceRetrievalServiceImpl implements ValuationEvidenceR
             BigDecimal webMax) {
         BigDecimal benchMid = midpoint(benchMin, benchMax);
         BigDecimal webMid = midpoint(webMin, webMax);
+        BigDecimal eligibleCompWeighted = tier1AnchorEligible ? compWeighted : null;
 
         List<BigDecimal> tierMids = new ArrayList<>();
-        if (compWeighted != null) tierMids.add(compWeighted);
+        if (eligibleCompWeighted != null) tierMids.add(eligibleCompWeighted);
         if (benchMid != null) tierMids.add(benchMid);
         if (webMid != null) tierMids.add(webMid);
 
@@ -413,9 +447,9 @@ public class ValuationEvidenceRetrievalServiceImpl implements ValuationEvidenceR
         BigDecimal anchorMin;
         BigDecimal anchorMax;
 
-        if (compWeighted != null && compCount >= minComparableSamples && benchMid != null) {
+        if (eligibleCompWeighted != null && tier1Sufficient && benchMid != null) {
             // Formula: 70% Tier 1 + 30% Tier 2
-            anchorMid = compWeighted.multiply(new BigDecimal("0.70"))
+            anchorMid = eligibleCompWeighted.multiply(new BigDecimal("0.70"))
                     .add(benchMid.multiply(new BigDecimal("0.30")))
                     .setScale(0, RoundingMode.HALF_UP);
             anchorMin = compP25 != null && benchMin != null
@@ -424,12 +458,12 @@ public class ValuationEvidenceRetrievalServiceImpl implements ValuationEvidenceR
             anchorMax = compP75 != null && benchMax != null
                     ? compP75.multiply(new BigDecimal("0.70")).add(benchMax.multiply(new BigDecimal("0.30"))).setScale(0, RoundingMode.HALF_UP)
                     : (compP75 != null ? compP75 : benchMax);
-        } else if (compWeighted != null && compCount >= minComparableSamples) {
-            anchorMid = compWeighted;
-            anchorMin = compP25 != null ? compP25 : compWeighted;
-            anchorMax = compP75 != null ? compP75 : compWeighted;
-        } else if (benchMid != null && compWeighted != null) {
-            anchorMid = compWeighted.multiply(new BigDecimal("0.50"))
+        } else if (eligibleCompWeighted != null && tier1Sufficient) {
+            anchorMid = eligibleCompWeighted;
+            anchorMin = compP25 != null ? compP25 : eligibleCompWeighted;
+            anchorMax = compP75 != null ? compP75 : eligibleCompWeighted;
+        } else if (eligibleCompWeighted != null && benchMid != null) {
+            anchorMid = eligibleCompWeighted.multiply(new BigDecimal("0.50"))
                     .add(benchMid.multiply(new BigDecimal("0.50")))
                     .setScale(0, RoundingMode.HALF_UP);
             anchorMin = minNonNull(compP25, benchMin);
@@ -438,20 +472,20 @@ public class ValuationEvidenceRetrievalServiceImpl implements ValuationEvidenceR
             anchorMid = benchMid;
             anchorMin = benchMin;
             anchorMax = benchMax;
-        } else if (compWeighted != null && webMid != null) {
-            anchorMid = compWeighted.multiply(new BigDecimal("0.55"))
+        } else if (eligibleCompWeighted != null && webMid != null) {
+            anchorMid = eligibleCompWeighted.multiply(new BigDecimal("0.55"))
                     .add(webMid.multiply(new BigDecimal("0.45")))
                     .setScale(0, RoundingMode.HALF_UP);
             anchorMin = minNonNull(compP25, webMin);
             anchorMax = maxNonNull(compP75, webMax);
-        } else if (compWeighted != null) {
-            anchorMid = compWeighted;
-            anchorMin = compP25 != null ? compP25 : compWeighted;
-            anchorMax = compP75 != null ? compP75 : compWeighted;
         } else if (webMid != null) {
             anchorMid = webMid;
             anchorMin = webMin != null ? webMin : webMid;
             anchorMax = webMax != null ? webMax : webMid;
+        } else if (eligibleCompWeighted != null) {
+            anchorMid = eligibleCompWeighted;
+            anchorMin = compP25 != null ? compP25 : eligibleCompWeighted;
+            anchorMax = compP75 != null ? compP75 : eligibleCompWeighted;
         } else {
             return new CombinedAnchor(null, null, null, 0.0);
         }
@@ -462,20 +496,144 @@ public class ValuationEvidenceRetrievalServiceImpl implements ValuationEvidenceR
             UUID queryItemId,
             String normBrand,
             Set<String> queryTokens,
+            SpecProfile querySpec,
             UUID candidateItemId,
             String candidateBrand,
-            String candidateTitle) {
+            String candidateTitle,
+            SpecProfile candidateSpec) {
+        double specMultiplier = computeSpecCompatibility(querySpec, candidateSpec);
+        if (specMultiplier <= 0.0) {
+            return 0.0;
+        }
         boolean sameItem = queryItemId != null && queryItemId.equals(candidateItemId);
         String candBrand = normalize(candidateBrand);
         boolean sameBrand = !normBrand.isEmpty() && !candBrand.isEmpty()
                 && (normBrand.equals(candBrand) || normBrand.contains(candBrand) || candBrand.contains(normBrand));
         double tokenOverlap = jaccardOverlap(queryTokens, tokenize(joinParts(candidateBrand, candidateTitle)));
 
-        if (sameItem && sameBrand && tokenOverlap >= 0.25) return 1.0;
-        if (sameItem && sameBrand) return 0.75;
-        if (sameItem) return 0.45 + Math.min(0.25, tokenOverlap * 0.5);
-        if (sameBrand && tokenOverlap >= 0.30) return 0.45;
-        return 0.0;
+        double baseWeight;
+        if (sameItem && sameBrand && tokenOverlap >= 0.25) baseWeight = 1.0;
+        else if (sameItem && sameBrand) baseWeight = 0.75;
+        else if (sameItem) baseWeight = 0.45 + Math.min(0.20, tokenOverlap * 0.4);
+        else if (sameBrand && tokenOverlap >= 0.30) baseWeight = 0.45;
+        else return 0.0;
+
+        return baseWeight * specMultiplier;
+    }
+
+    static SpecProfile extractSpecProfile(String itemName, String title) {
+        String context = normalize(joinParts(itemName, title));
+        boolean laundry = containsAny(context, "may giat", "may say", "giat say", "washer", "dryer");
+        boolean ac = containsAny(context, "may lanh", "dieu hoa", "air conditioner");
+        boolean screen = containsAny(context, "tivi", " tv", "tv ", "man hinh", "monitor");
+        boolean volume = containsAny(context, "tu lanh", "tu dong", "tu mat", "noi com", "noi chien",
+                "noi ap suat", "lo nuong", "lo vi song", "binh nong lanh", "may nuoc nong",
+                "may loc nuoc", "am sieu toc", "may rua chen", "may rua bat", "binh thuy");
+        if (!laundry && !ac && !screen && !volume) {
+            return SpecProfile.EMPTY;
+        }
+
+        // Title-only explicit contradiction filter: never scans description or Lalamove shipping_weight
+        String normTitle = normalizePreservingDecimals(title);
+        Double kg = laundry ? extractUnitValue(normTitle, KG_PATTERN, 3.0, 25.0) : null;
+        Double hp = ac ? extractHpOrBtu(normTitle) : null;
+        Double liters = volume ? extractUnitValue(normTitle, LITER_PATTERN, 0.5, 1500.0) : null;
+        Double inches = screen ? extractUnitValue(normTitle, INCH_PATTERN, 15.0, 120.0) : null;
+
+        return new SpecProfile(kg, hp, liters, inches);
+    }
+
+    static double computeSpecCompatibility(SpecProfile query, SpecProfile candidate) {
+        if (query == null || candidate == null) {
+            return 1.0;
+        }
+        double multiplier = 1.0;
+        multiplier = applyUnitCompatibility(multiplier, query.capacityKg(), candidate.capacityKg());
+        if (multiplier <= 0.0) return 0.0;
+        multiplier = applyUnitCompatibility(multiplier, query.coolingHp(), candidate.coolingHp());
+        if (multiplier <= 0.0) return 0.0;
+        multiplier = applyUnitCompatibility(multiplier, query.volumeLiters(), candidate.volumeLiters());
+        if (multiplier <= 0.0) return 0.0;
+        multiplier = applyUnitCompatibility(multiplier, query.screenInches(), candidate.screenInches());
+        return multiplier;
+    }
+
+    private static double applyUnitCompatibility(double currentMultiplier, Double qVal, Double cVal) {
+        if (qVal == null || cVal == null || qVal <= 0 || cVal <= 0) {
+            return currentMultiplier;
+        }
+        double diffRatio = Math.abs(qVal - cVal) / Math.min(qVal, cVal);
+        if (diffRatio > 0.30) {
+            return 0.0;
+        }
+        if (diffRatio > 0.15) {
+            return Math.min(currentMultiplier, 0.55);
+        }
+        return currentMultiplier;
+    }
+
+    private static Double extractHpOrBtu(String normText) {
+        Double hp = extractUnitValue(normText, HP_PATTERN, 0.5, 10.0);
+        if (hp != null) {
+            return hp;
+        }
+        if (normText == null || normText.isEmpty()) {
+            return null;
+        }
+        Matcher m = BTU_PATTERN.matcher(normText);
+        if (m.find()) {
+            String digits = m.group(1).replaceAll("[^0-9]", "");
+            if (!digits.isEmpty()) {
+                try {
+                    double btu = Double.parseDouble(digits);
+                    if (btu >= 5000.0 && btu <= 100000.0) {
+                        return Math.round((btu / 9000.0) * 100.0) / 100.0;
+                    }
+                } catch (NumberFormatException ignored) {
+                    return null;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static Double extractUnitValue(String normText, Pattern pattern, double minValid, double maxValid) {
+        if (normText == null || normText.isEmpty()) {
+            return null;
+        }
+        Matcher m = pattern.matcher(normText);
+        while (m.find()) {
+            String numStr = m.group(1).replace(',', '.');
+            try {
+                double val = Double.parseDouble(numStr);
+                if (val >= minValid && val <= maxValid) {
+                    return val;
+                }
+            } catch (NumberFormatException ignored) {
+                // continue searching
+            }
+        }
+        return null;
+    }
+
+    private static boolean containsAny(String text, String... keywords) {
+        String padded = " " + text + " ";
+        for (String kw : keywords) {
+            if (padded.contains(kw)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String normalizePreservingDecimals(String text) {
+        if (text == null || text.isBlank()) return "";
+        String decomposed = Normalizer.normalize(text.toLowerCase(Locale.ROOT), Normalizer.Form.NFD);
+        return decomposed.replaceAll("\\p{InCombiningDiacriticalMarks}+", "")
+                .replace('đ', 'd')
+                .replaceAll("[^a-z0-9.,\"\\s]", " ")
+                .replaceAll("\\s+", " ")
+                .trim();
     }
 
     private String buildEvidenceSummary(
@@ -517,7 +675,11 @@ public class ValuationEvidenceRetrievalServiceImpl implements ValuationEvidenceR
     private String buildPromptGroundingBlock(
             ValuationPricingRegime regime,
             BigDecimal annualDepRate,
+            SpecProfile querySpec,
             int compCount,
+            int completedCompCount,
+            boolean tier1AnchorEligible,
+            int minComparableSamples,
             BigDecimal compP25,
             BigDecimal compWeighted,
             BigDecimal compP75,
@@ -541,10 +703,21 @@ public class ValuationEvidenceRetrievalServiceImpl implements ValuationEvidenceR
             sb.append(" (Hàng hiếm/vintage/có thể tăng giá: TẮT khấu hao theo năm, KHÔNG khóa trần theo giá mua gốc, định giá hoàn toàn theo bằng chứng thị trường)");
         }
         sb.append("\n");
+        if (querySpec != null && !querySpec.isEmpty()) {
+            sb.append("- Thông số quy mô sản phẩm đang định giá: ").append(querySpec.summary()).append("\n");
+        }
         if (compCount > 0) {
-            sb.append("- Tầng 1 (Nội sàn - ").append(compCount).append(" mẫu sau lọc IQR): ")
+            int activeOnlyCount = Math.max(0, compCount - completedCompCount);
+            sb.append("- Tầng 1 (Nội sàn - ").append(compCount).append(" mẫu sau lọc IQR: ")
+                    .append(completedCompCount).append(" đơn hoàn tất/đã bán, ")
+                    .append(activeOnlyCount).append(" tin đang rao): ")
                     .append("P25=").append(compP25).append(", WeightedAnchor=").append(compWeighted)
-                    .append(", P75=").append(compP75).append(" VND\n");
+                    .append(", P75=").append(compP75).append(" VND");
+            if (!tier1AnchorEligible) {
+                sb.append(" [Tham khảo phụ - chưa đủ chuẩn thống kê (>= ").append(minComparableSamples)
+                        .append(" mẫu khớp mạnh hoặc đơn chốt thật cùng hãng), KHÔNG dùng làm neo giá chính; hãy ưu tiên bám sát Tầng 2 / Tầng 3]");
+            }
+            sb.append("\n");
         }
         if (benchCount > 0) {
             sb.append("- Tầng 2 (Kho chuẩn giá RAG Admin - ").append(benchCount).append(" mốc): ")
@@ -670,7 +843,7 @@ public class ValuationEvidenceRetrievalServiceImpl implements ValuationEvidenceR
         return union <= 0 ? 0.0 : (double) intersection / union;
     }
 
-    private String joinParts(String... parts) {
+    private static String joinParts(String... parts) {
         List<String> nonEmpty = new ArrayList<>();
         for (String p : parts) {
             if (p != null && !p.isBlank()) nonEmpty.add(p.trim());
@@ -716,5 +889,27 @@ public class ValuationEvidenceRetrievalServiceImpl implements ValuationEvidenceR
             BigDecimal max,
             double crossTierSpreadRatio
     ) {
+    }
+
+    record SpecProfile(
+            Double capacityKg,
+            Double coolingHp,
+            Double volumeLiters,
+            Double screenInches
+    ) {
+        static final SpecProfile EMPTY = new SpecProfile(null, null, null, null);
+
+        boolean isEmpty() {
+            return capacityKg == null && coolingHp == null && volumeLiters == null && screenInches == null;
+        }
+
+        String summary() {
+            List<String> parts = new ArrayList<>();
+            if (capacityKg != null) parts.add(capacityKg + "kg");
+            if (coolingHp != null) parts.add(coolingHp + "HP");
+            if (volumeLiters != null) parts.add(volumeLiters + "L");
+            if (screenInches != null) parts.add(screenInches + " inch");
+            return String.join(", ", parts);
+        }
     }
 }

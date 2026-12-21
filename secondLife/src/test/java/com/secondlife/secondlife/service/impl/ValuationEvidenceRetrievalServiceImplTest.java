@@ -192,6 +192,119 @@ class ValuationEvidenceRetrievalServiceImplTest {
         verify(googleSearchClient, never()).searchMarketPrice(anyString(), anyInt());
     }
 
+    @Test
+    @DisplayName("Title-only filter blocks 3 same-brand 8kg completed orders for 15kg washer and invokes Tier 3")
+    void titleOnlyFilterBlocksSameBrandMismatchedCapacityAndInvokesTier3() {
+        UUID itemId = UUID.randomUUID();
+        Item item = new Item();
+        item.setId(itemId);
+        item.setName("Máy giặt");
+        item.setPricingRegime(ValuationPricingRegime.STANDARD_DEPRECIATION);
+        when(itemRepository.findById(itemId)).thenReturn(Optional.of(item));
+
+        Order o1 = completedOrder(itemId, "LG", "Máy giặt LG Inverter 8kg", "4200000", 5);
+        Order o2 = completedOrder(itemId, "LG", "Máy giặt LG Inverter 8kg", "4400000", 12);
+        Order o3 = completedOrder(itemId, "LG", "Máy giặt LG Inverter 8kg", "4300000", 20);
+
+        when(orderRepository.findCompletedComparablesByItem(any(), any(), any())).thenReturn(List.of(o1, o2, o3));
+        when(postRepository.findComparableListingsByItem(any(), any(), any())).thenReturn(List.of());
+        when(referenceRepository.findByActiveTrueOrderByUpdatedAtDesc()).thenReturn(List.of());
+        when(webCacheRepository.findByCacheKey(anyString())).thenReturn(Optional.empty());
+        when(webCacheRepository.countByFetchedAtAfter(any())).thenReturn(0L);
+        when(googleSearchClient.searchMarketPrice(anyString(), anyInt())).thenReturn(Optional.of(
+                new GoogleSearchPriceGroundingClient.WebGroundingResult(
+                        new BigDecimal("7500000"),
+                        new BigDecimal("11500000"),
+                        List.of(ValuationEvidenceItemResponse.builder()
+                                .sourceTier("WEB_GROUNDING")
+                                .title("Máy giặt LG 15kg cũ")
+                                .sourceName("Google Search Grounding")
+                                .sourceUrl("https://example.com/may-giat-lg-15kg")
+                                .build()))));
+
+        var query = new ValuationEvidenceRetrievalService.ValuationQuery(
+                null, null, itemId, "Giặt giũ", "Máy giặt", "LG",
+                "Máy giặt LG Inverter 15kg",
+                "Trọng lượng máy 75kg vận chuyển Lalamove.",
+                "GOOD");
+        var bundle = service.retrieve(query, policy);
+
+        assertEquals(0, bundle.comparableCount());
+        assertFalse(bundle.tier1AnchorEligible());
+        assertEquals(1, bundle.webSourceCount());
+        assertEquals(new BigDecimal("9500000"), bundle.combinedAnchorMedian());
+    }
+
+    @Test
+    @DisplayName("Option A: weak cross-brand ACTIVE listings do not pollute Tier 3 anchor and title-only ignores description/Lalamove")
+    void optionAUses100PercentTier3WhenTier1OnlyHasWeakCrossBrandListings() {
+        UUID itemId = UUID.randomUUID();
+        Item item = new Item();
+        item.setId(itemId);
+        item.setName("Máy giặt");
+        item.setPricingRegime(ValuationPricingRegime.STANDARD_DEPRECIATION);
+        when(itemRepository.findById(itemId)).thenReturn(Optional.of(item));
+
+        // Listing without kg in title, different brand, ACTIVE only -> matchWeight < 0.70 -> tier1AnchorEligible = false
+        Post activeElectrolux = new Post();
+        activeElectrolux.setId(UUID.randomUUID());
+        activeElectrolux.setItemId(itemId);
+        activeElectrolux.setBrand("Electrolux");
+        activeElectrolux.setTitle("Máy giặt cửa ngang Electrolux Inverter tiết kiệm điện");
+        activeElectrolux.setDescription("Trọng lượng 62kg Lalamove");
+        activeElectrolux.setPrice(new BigDecimal("4200000"));
+        activeElectrolux.setStatus("ACTIVE");
+        activeElectrolux.setCreatedAt(Instant.now().minus(3, ChronoUnit.DAYS));
+
+        when(orderRepository.findCompletedComparablesByItem(any(), any(), any())).thenReturn(List.of());
+        when(postRepository.findComparableListingsByItem(any(), any(), any())).thenReturn(List.of(activeElectrolux));
+        when(referenceRepository.findByActiveTrueOrderByUpdatedAtDesc()).thenReturn(List.of());
+        when(webCacheRepository.findByCacheKey(anyString())).thenReturn(Optional.empty());
+        when(webCacheRepository.countByFetchedAtAfter(any())).thenReturn(0L);
+        when(googleSearchClient.searchMarketPrice(anyString(), anyInt())).thenReturn(Optional.of(
+                new GoogleSearchPriceGroundingClient.WebGroundingResult(
+                        new BigDecimal("7500000"),
+                        new BigDecimal("11500000"),
+                        List.of(ValuationEvidenceItemResponse.builder()
+                                .sourceTier("WEB_GROUNDING")
+                                .title("Máy giặt LG Inverter cao cấp")
+                                .sourceName("Google Search Grounding")
+                                .sourceUrl("https://example.com/lg-washer")
+                                .build()))));
+
+        var query = new ValuationEvidenceRetrievalService.ValuationQuery(
+                null, null, itemId, "Giặt giũ", "Máy giặt", "LG",
+                "Máy giặt LG Inverter cửa ngang",
+                "Trọng lượng máy 75kg, đóng gói Lalamove.",
+                "GOOD");
+        var bundle = service.retrieve(query, policy);
+
+        // Title-only extractor never scans description (returns EMPTY)
+        assertTrue(ValuationEvidenceRetrievalServiceImpl.extractSpecProfile("Máy giặt", "Máy giặt LG Inverter cửa ngang").isEmpty());
+        // Cross-brand ACTIVE listing is kept only as secondary reference, NOT eligible to anchor or blend
+        assertEquals(1, bundle.comparableCount());
+        assertEquals(0, bundle.strongComparableCount());
+        assertFalse(bundle.tier1AnchorEligible());
+        // Anchor is 100% Tier 3 (9.5M), NOT pulled down by the 4.2M Electrolux listing!
+        assertEquals(new BigDecimal("9500000"), bundle.combinedAnchorMedian());
+    }
+
+    @Test
+    @DisplayName("Title-only spec extractor matches compatible BTU/HP and rejects >30% explicit title contradictions")
+    void titleOnlySpecExtractorMatchesCompatibleSpecsAndRejectsExplicitContradictions() {
+        var washer8kg = ValuationEvidenceRetrievalServiceImpl.extractSpecProfile("Máy giặt", "Máy giặt 8kg");
+        var washer9kg = ValuationEvidenceRetrievalServiceImpl.extractSpecProfile("Máy giặt", "Máy giặt 9kg");
+        var washer15kg = ValuationEvidenceRetrievalServiceImpl.extractSpecProfile("Máy giặt", "Máy giặt 15kg");
+        assertEquals(1.0, ValuationEvidenceRetrievalServiceImpl.computeSpecCompatibility(washer8kg, washer9kg));
+        assertEquals(0.0, ValuationEvidenceRetrievalServiceImpl.computeSpecCompatibility(washer15kg, washer8kg));
+
+        var acBtu = ValuationEvidenceRetrievalServiceImpl.extractSpecProfile("Máy lạnh", "Máy lạnh Daikin 9000 BTU");
+        var ac1Hp = ValuationEvidenceRetrievalServiceImpl.extractSpecProfile("Máy lạnh", "Máy lạnh Daikin 1HP");
+        var ac25Hp = ValuationEvidenceRetrievalServiceImpl.extractSpecProfile("Máy lạnh", "Máy lạnh Daikin 2.5HP");
+        assertEquals(1.0, ValuationEvidenceRetrievalServiceImpl.computeSpecCompatibility(acBtu, ac1Hp));
+        assertEquals(0.0, ValuationEvidenceRetrievalServiceImpl.computeSpecCompatibility(acBtu, ac25Hp));
+    }
+
     private Order completedOrder(UUID itemId, String brand, String title, String price, long daysAgo) {
         Post p = new Post();
         p.setId(UUID.randomUUID());

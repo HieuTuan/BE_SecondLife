@@ -22,9 +22,12 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -36,17 +39,20 @@ public class GoogleSearchPriceGroundingClient {
 
     private final Client googleGenAiClient;
     private final ObjectMapper objectMapper;
-    private final String modelName;
+    private final String primaryModelName;
+    private final String fallbackModelName;
     private final AtomicReference<Instant> circuitOpenUntil = new AtomicReference<>(null);
 
     @Autowired
     public GoogleSearchPriceGroundingClient(
             @Autowired(required = false) Client googleGenAiClient,
             ObjectMapper objectMapper,
-            @Value("${spring.ai.google.genai.chat.options.model:gemini-2.5-flash}") String modelName) {
+            @Value("${app.ai.valuation.grounding-model:gemini-2.5-flash}") String primaryModelName,
+            @Value("${app.ai.valuation.grounding-fallback-model:gemini-2.5-flash-lite}") String fallbackModelName) {
         this.googleGenAiClient = googleGenAiClient;
         this.objectMapper = objectMapper;
-        this.modelName = modelName;
+        this.primaryModelName = normalizeModelName(primaryModelName, "gemini-2.5-flash");
+        this.fallbackModelName = normalizeModelName(fallbackModelName, "gemini-2.5-flash-lite");
     }
 
     public boolean isCircuitOpen() {
@@ -73,28 +79,53 @@ public class GoogleSearchPriceGroundingClient {
 
         int safeTimeout = Math.max(2000, Math.min(timeoutMs, 30000));
         try {
-            return CompletableFuture.supplyAsync(() -> executeLiveSearch(queryText))
+            return CompletableFuture.supplyAsync(() -> executeLiveSearchWithFallback(queryText))
                     .get(safeTimeout, TimeUnit.MILLISECONDS);
         } catch (Exception ex) {
-            String msg = ex.getMessage() == null ? "" : ex.getMessage();
-            if (msg.contains("429") || msg.toLowerCase().contains("resource_exhausted")
-                    || msg.toLowerCase().contains("rate limit") || msg.toLowerCase().contains("quota")) {
-                log.warn("Google Search Grounding hit rate limit/quota; opening circuit breaker for 15 minutes");
+            Throwable root = unwrap(ex);
+            String msg = root.getMessage() == null ? "" : root.getMessage();
+            if (isRateLimitOrQuotaError(msg)) {
+                log.warn("Google Search Grounding hit rate limit/quota ({}); opening circuit breaker for 15 minutes", msg);
                 tripCircuitBreaker();
             } else {
-                log.warn("Google Search Grounding timed out or failed safely: {}", msg);
+                log.warn("Google Search Grounding timed out or failed safely ({}): {}",
+                        root.getClass().getSimpleName(), msg);
             }
             return Optional.empty();
         }
     }
 
-    private Optional<WebGroundingResult> executeLiveSearch(String queryText) {
+    private Optional<WebGroundingResult> executeLiveSearchWithFallback(String queryText) {
+        try {
+            return executeLiveSearch(primaryModelName, queryText);
+        } catch (RuntimeException primaryEx) {
+            Throwable root = unwrap(primaryEx);
+            String msg = root.getMessage() == null ? "" : root.getMessage();
+            if (isRateLimitOrQuotaError(msg)) {
+                throw primaryEx;
+            }
+            if (!fallbackModelName.equalsIgnoreCase(primaryModelName) && isModelUnavailableError(msg)) {
+                log.warn("Google Search Grounding primary model '{}' unavailable ({}); retrying with fallback '{}'",
+                        primaryModelName, msg, fallbackModelName);
+                return executeLiveSearch(fallbackModelName, queryText);
+            }
+            throw primaryEx;
+        }
+    }
+
+    protected GenerateContentResponse invokeModel(String model, String prompt, GenerateContentConfig config) {
+        return googleGenAiClient.models.generateContent(model, prompt, config);
+    }
+
+    private Optional<WebGroundingResult> executeLiveSearch(String model, String queryText) {
         String prompt = """
-                Tìm giá thị trường Việt Nam hiện tại (bằng VND) cho sản phẩm đồ cũ / đã qua sử dụng sau:
+                Tìm mặt bằng giá thị trường Việt Nam hiện tại (bằng VND) cho sản phẩm sau:
                 "%s"
-                Chỉ trả về JSON thuần (không markdown) gồm:
-                {"usedPriceMin": <số VND>, "usedPriceMax": <số VND>, "summary": "<tóm tắt ngắn tiếng Việt>"}
-                Nếu không tìm thấy giá đáng tin cậy, trả {"usedPriceMin": null, "usedPriceMax": null, "summary": "not_found"}.
+                Ưu tiên tìm giá giao dịch đồ cũ / đã qua sử dụng tại Việt Nam.
+                Nếu sản phẩm ít tin rao đồ cũ nhưng có giá bán mới tham chiếu tại cửa hàng / sàn TMĐT Việt Nam, hãy ước lượng khoảng giá đồ cũ hợp lý từ mặt bằng giá mới đó (thường 40%% đến 75%% giá mới tùy loại sản phẩm).
+                Chỉ trả về JSON thuần (không markdown, số nguyên VND không dấu chấm phẩy) gồm:
+                {"usedPriceMin": <số nguyên VND>, "usedPriceMax": <số nguyên VND>, "summary": "<tóm tắt ngắn tiếng Việt>"}
+                Chỉ trả {"usedPriceMin": null, "usedPriceMax": null, "summary": "not_found"} nếu hoàn toàn không tìm thấy nguồn giá tham chiếu nào tại Việt Nam.
                 """.formatted(queryText.replace("\"", "'"));
 
         Tool googleSearchTool = Tool.builder()
@@ -106,7 +137,7 @@ public class GoogleSearchPriceGroundingClient {
                 .temperature(0.1f)
                 .build();
 
-        GenerateContentResponse response = googleGenAiClient.models.generateContent(modelName, prompt, config);
+        GenerateContentResponse response = invokeModel(model, prompt, config);
         if (response == null) {
             return Optional.empty();
         }
@@ -201,15 +232,63 @@ public class GoogleSearchPriceGroundingClient {
         return items;
     }
 
-    private BigDecimal parsePositiveVnd(JsonNode node) {
-        if (node == null || node.isNull() || !node.isNumber()) {
+    static BigDecimal parsePositiveVnd(JsonNode node) {
+        if (node == null || node.isNull()) {
             return null;
         }
-        BigDecimal v = node.decimalValue();
-        if (v.signum() <= 0 || v.compareTo(new BigDecimal("10000000000")) > 0) {
+        BigDecimal v = null;
+        if (node.isNumber()) {
+            v = node.decimalValue();
+        } else if (node.isString()) {
+            String raw = node.asText("").trim();
+            if (!raw.isEmpty() && !raw.startsWith("-")) {
+                String digitsOnly = raw.replaceAll("[^0-9]", "");
+                if (!digitsOnly.isEmpty() && digitsOnly.length() <= 12) {
+                    try {
+                        v = new BigDecimal(digitsOnly);
+                    } catch (NumberFormatException ignored) {
+                        return null;
+                    }
+                }
+            }
+        }
+        if (v == null || v.signum() <= 0 || v.compareTo(new BigDecimal("10000000000")) > 0) {
             return null;
         }
         return v.setScale(0, RoundingMode.HALF_UP);
+    }
+
+    private static boolean isRateLimitOrQuotaError(String msg) {
+        String lower = msg.toLowerCase(Locale.ROOT);
+        return lower.contains("429")
+                || lower.contains("resource_exhausted")
+                || lower.contains("rate limit")
+                || lower.contains("quota");
+    }
+
+    private static boolean isModelUnavailableError(String msg) {
+        String lower = msg.toLowerCase(Locale.ROOT);
+        return lower.contains("404")
+                || lower.contains("not_found")
+                || lower.contains("not found")
+                || lower.contains("not supported")
+                || lower.contains("invalid_argument")
+                || lower.contains("model");
+    }
+
+    private static Throwable unwrap(Throwable ex) {
+        Throwable cur = ex;
+        while ((cur instanceof ExecutionException || cur instanceof CompletionException) && cur.getCause() != null) {
+            cur = cur.getCause();
+        }
+        return cur;
+    }
+
+    private static String normalizeModelName(String configured, String defaultModel) {
+        if (configured == null || configured.isBlank()) {
+            return defaultModel;
+        }
+        return configured.trim();
     }
 
     public record WebGroundingResult(

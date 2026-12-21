@@ -72,12 +72,14 @@ public class DirectPriceEstimationServiceImpl implements DirectPriceEstimationSe
                     .pricingRegime(bundle.pricingRegime().name())
                     .abstained(true)
                     .guardrailApplied(true)
-                    .guardrailNote("Chưa đủ dữ liệu thị trường đáng tin cậy ở cả 3 tầng nguồn; vui lòng tự nhập mức giá mong muốn.")
+                    .guardrailNote(bundle.totalEvidenceCount() == 0
+                            ? "Chưa đủ dữ liệu thị trường đáng tin cậy ở cả 3 tầng nguồn; vui lòng tự nhập mức giá mong muốn."
+                            : "Chỉ tìm thấy ít tin tham khảo chưa đủ độ khớp/tin cậy để định giá chính xác; vui lòng tự nhập mức giá mong muốn.")
                     .evidenceSummary(bundle.evidenceSummary())
-                    .comparableCount(0)
-                    .benchmarkCount(0)
-                    .webSourceCount(0)
-                    .evidences(List.of())
+                    .comparableCount(bundle.comparableCount())
+                    .benchmarkCount(bundle.benchmarkCount())
+                    .webSourceCount(bundle.webSourceCount())
+                    .evidences(bundle.evidences())
                     .build();
         }
 
