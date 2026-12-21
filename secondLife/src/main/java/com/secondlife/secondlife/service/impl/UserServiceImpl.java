@@ -156,6 +156,8 @@ public class UserServiceImpl implements UserService {
             }
             if (status != null) {
                 predicates.add(cb.equal(root.get("accountStatus"), status));
+            } else {
+                predicates.add(cb.notEqual(root.get("accountStatus"), AccountStatus.DELETED));
             }
             if (role != null && !role.trim().isEmpty()) {
                 Join<Object, Object> userRoles = root.join("userRoles", JoinType.LEFT);

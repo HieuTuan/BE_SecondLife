@@ -404,6 +404,23 @@ class ReadQueryIntegrationTest {
         boundedQueries(3);
     }
 
+    @Test void adminUsersExcludeDeletedAccountsByDefault() {
+        String activeEmail = prefix + "-active@example.test";
+        String deletedEmail = prefix + "-deleted@example.test";
+        jdbc.update("INSERT INTO users(id,email,password_hash,account_status) VALUES (?,?,'hash','ACTIVE')",
+                UUID.randomUUID(), activeEmail);
+        jdbc.update("INSERT INTO users(id,email,password_hash,account_status) VALUES (?,?,'hash','DELETED')",
+                UUID.randomUUID(), deletedEmail);
+
+        var defaultList = users.getAdminUsers(prefix, null, null, PageRequest.of(0, 20));
+        assertTrue(defaultList.items().stream().anyMatch(u -> activeEmail.equals(u.email())));
+        assertTrue(defaultList.items().stream().noneMatch(u -> deletedEmail.equals(u.email())));
+
+        var deletedOnly = users.getAdminUsers(prefix, AccountStatus.DELETED, null, PageRequest.of(0, 20));
+        assertEquals(1, deletedOnly.totalElements());
+        assertEquals(deletedEmail, deletedOnly.items().getFirst().email());
+    }
+
     @Test void checklistListKeepsItemOrderingAndEmptyTemplatesWithBoundedQueries() {
         for (int i = 0; i < 5; i++) {
             UUID template = UUID.randomUUID();
