@@ -852,4 +852,32 @@ class LalamoveShipmentServiceTest {
         assertEquals("FAILED", res.status());
         verify(inspectionFeeSettlement, never()).chargeReturnQuote(any(), any());
     }
+
+    @Test
+    void packingEvidenceIsValidatedBoundAndReturnedOnShipmentCreation() {
+        var evidenceService = mock(ReportEvidenceService.class);
+        var serviceWithEvidence = new ShipmentServiceImpl(
+                shipments, events, orders, inspections, quotes, quoteService,
+                mock(ReverseGeocodingService.class), router, mapper, wallets, transactions,
+                mock(SystemWalletService.class), mock(SellerReputationService.class), null, null,
+                new ListingFingerprintImpl(), MapperTestSupport.mapper(ShipmentMapper.class),
+                disputes, mock(ReturnShippingFeeService.class), centerProfiles,
+                inspectionShipping, inspectionFeeSettlement, publication, true, null, evidenceService);
+
+        UUID reqId = UUID.randomUUID();
+        List<String> packingUrls = List.of("/api/v1/reports/evidence/" + UUID.randomUUID());
+        var created = serviceWithEvidence.createForOrder(
+                seller, false, order.getId(),
+                new CreateShipmentRequest(reqId, "SELLER_TO_BUYER", null, null, "Packed carefully", null, null, packingUrls));
+
+        assertEquals(packingUrls, created.packingEvidenceUrls());
+        verify(evidenceService).validateOwner(seller, packingUrls);
+        verify(evidenceService).bindToShipment(seller, created.shipmentId(), packingUrls);
+
+        // Retry with same requestId and different packing evidence must be rejected
+        assertThrows(ConflictException.class, () -> serviceWithEvidence.createForOrder(
+                seller, false, order.getId(),
+                new CreateShipmentRequest(reqId, "SELLER_TO_BUYER", null, null, "Packed carefully", null, null,
+                        List.of("/api/v1/reports/evidence/" + UUID.randomUUID()))));
+    }
 }

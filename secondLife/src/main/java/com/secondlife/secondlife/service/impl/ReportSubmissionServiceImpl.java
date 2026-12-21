@@ -33,6 +33,8 @@ import java.util.UUID;
 
 @Service
 public class ReportSubmissionServiceImpl implements ReportSubmissionService {
+    public static final int MAX_SUBMISSIONS_PER_PARTICIPANT = 3;
+
     private final UserReportRepository reports;
     private final OrderRepository orders;
     private final ReportSubmissionRepository submissions;
@@ -88,6 +90,13 @@ public class ReportSubmissionServiceImpl implements ReportSubmissionService {
         Instant deadline = report.getSellerResponseDeadlineAt();
         if (sellerSubmission && report.getSellerRespondedAt() == null && deadline != null && !submittedAt.isBefore(deadline)) {
             throw new ConflictException("The seller response deadline has expired");
+        }
+        long priorSubmissions = (sellerSubmission ? 0L : 1L) + submissions.countByReportIdAndAuthorId(reportId, actorId);
+        if (priorSubmissions >= MAX_SUBMISSIONS_PER_PARTICIPANT) {
+            throw new ConflictException(sellerSubmission
+                    ? "Bạn chỉ được gửi tối đa " + MAX_SUBMISSIONS_PER_PARTICIPANT + " lần giải trình cho mỗi khiếu nại."
+                    : "Bạn chỉ được gửi tối đa " + MAX_SUBMISSIONS_PER_PARTICIPANT + " lần (1 lần khiếu nại ban đầu và tối đa "
+                            + (MAX_SUBMISSIONS_PER_PARTICIPANT - 1) + " lần bổ sung).");
         }
 
         validateRequest(request);

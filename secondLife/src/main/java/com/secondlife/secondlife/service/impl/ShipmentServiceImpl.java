@@ -42,6 +42,7 @@ import com.secondlife.secondlife.service.InspectionFeeSettlementService;
 import com.secondlife.secondlife.service.InspectionShippingQuoteService;
 import com.secondlife.secondlife.service.NotificationService;
 import com.secondlife.secondlife.service.OrderDisputeService;
+import com.secondlife.secondlife.service.ReportEvidenceService;
 import com.secondlife.secondlife.service.ReverseGeocodingService;
 import com.secondlife.secondlife.service.ReturnShippingFeeService;
 import com.secondlife.secondlife.service.SellerReputationService;
@@ -70,6 +71,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.temporal.ChronoUnit;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -107,6 +109,7 @@ public class ShipmentServiceImpl implements ShipmentService {
     private final ListingPublicationService publication;
     private final boolean cashShippingSimulationEnabled;
     private final AdminLalamoveExpenseService adminLalamoveExpenseService;
+    private final ReportEvidenceService reportEvidenceService;
 
     public ShipmentServiceImpl(ShipmentRepository shipments, ShipmentEventRepository events, OrderRepository orders,
                            InspectionOrderRepository inspections, ShippingQuoteRepository quotes, ShippingQuoteService quoteService,
@@ -115,7 +118,7 @@ public class ShipmentServiceImpl implements ShipmentService {
                            SystemWalletService systemWallet, SellerReputationService reputation, ListingFingerprint listingFingerprint, ShipmentMapper shipmentMapper, OrderDisputeService disputes, ReturnShippingFeeService returnShippingFees,
                            InspectionCenterProfileService centerProfiles, InspectionShippingQuoteService inspectionShipping,
                            InspectionFeeSettlementService inspectionFeeSettlement) {
-        this(shipments, events, orders, inspections, quotes, quoteService, geocoding, provider, mapper, wallets, transactions, systemWallet, reputation, null, null, listingFingerprint, shipmentMapper, disputes, returnShippingFees, centerProfiles, inspectionShipping, inspectionFeeSettlement, null, false, null);
+        this(shipments, events, orders, inspections, quotes, quoteService, geocoding, provider, mapper, wallets, transactions, systemWallet, reputation, null, null, listingFingerprint, shipmentMapper, disputes, returnShippingFees, centerProfiles, inspectionShipping, inspectionFeeSettlement, null, false, null, null);
     }
 
     public ShipmentServiceImpl(ShipmentRepository shipments, ShipmentEventRepository events, OrderRepository orders,
@@ -130,7 +133,23 @@ public class ShipmentServiceImpl implements ShipmentService {
                            InspectionFeeSettlementService inspectionFeeSettlement,
                            ListingPublicationService publication,
                            boolean cashShippingSimulationEnabled) {
-        this(shipments, events, orders, inspections, quotes, quoteService, geocoding, provider, mapper, wallets, transactions, systemWallet, reputation, notificationService, sealLogs, listingFingerprint, shipmentMapper, disputes, returnShippingFees, centerProfiles, inspectionShipping, inspectionFeeSettlement, publication, cashShippingSimulationEnabled, null);
+        this(shipments, events, orders, inspections, quotes, quoteService, geocoding, provider, mapper, wallets, transactions, systemWallet, reputation, notificationService, sealLogs, listingFingerprint, shipmentMapper, disputes, returnShippingFees, centerProfiles, inspectionShipping, inspectionFeeSettlement, publication, cashShippingSimulationEnabled, null, null);
+    }
+
+    public ShipmentServiceImpl(ShipmentRepository shipments, ShipmentEventRepository events, OrderRepository orders,
+                           InspectionOrderRepository inspections, ShippingQuoteRepository quotes, ShippingQuoteService quoteService,
+                           ReverseGeocodingService geocoding, ShippingProvider provider, ObjectMapper mapper,
+                           WalletService wallets, PlatformTransactionManager transactions,
+                           SystemWalletService systemWallet, SellerReputationService reputation,
+                           NotificationService notificationService,
+                           InspectionSealLogRepository sealLogs,
+                           ListingFingerprint listingFingerprint, ShipmentMapper shipmentMapper, OrderDisputeService disputes, ReturnShippingFeeService returnShippingFees,
+                           InspectionCenterProfileService centerProfiles, InspectionShippingQuoteService inspectionShipping,
+                           InspectionFeeSettlementService inspectionFeeSettlement,
+                           ListingPublicationService publication,
+                           boolean cashShippingSimulationEnabled,
+                           AdminLalamoveExpenseService adminLalamoveExpenseService) {
+        this(shipments, events, orders, inspections, quotes, quoteService, geocoding, provider, mapper, wallets, transactions, systemWallet, reputation, notificationService, sealLogs, listingFingerprint, shipmentMapper, disputes, returnShippingFees, centerProfiles, inspectionShipping, inspectionFeeSettlement, publication, cashShippingSimulationEnabled, adminLalamoveExpenseService, null);
     }
 
     @Autowired
@@ -146,7 +165,8 @@ public class ShipmentServiceImpl implements ShipmentService {
                            InspectionFeeSettlementService inspectionFeeSettlement,
                            ListingPublicationService publication,
                            @Value("${app.inspection.cash-shipping-simulation-enabled:false}") boolean cashShippingSimulationEnabled,
-                           @Autowired(required = false) AdminLalamoveExpenseService adminLalamoveExpenseService) {
+                           @Autowired(required = false) AdminLalamoveExpenseService adminLalamoveExpenseService,
+                           @Autowired(required = false) ReportEvidenceService reportEvidenceService) {
         this.shipmentMapper = shipmentMapper;
         this.disputes = Objects.requireNonNull(disputes, "OrderDisputeService is required");
         this.returnShippingFees = Objects.requireNonNull(returnShippingFees, "ReturnShippingFeeService is required");
@@ -172,6 +192,7 @@ public class ShipmentServiceImpl implements ShipmentService {
         this.publication = publication;
         this.cashShippingSimulationEnabled = cashShippingSimulationEnabled;
         this.adminLalamoveExpenseService = adminLalamoveExpenseService;
+        this.reportEvidenceService = reportEvidenceService;
         this.listingFingerprint = listingFingerprint;
     }
 
@@ -582,13 +603,15 @@ public class ShipmentServiceImpl implements ShipmentService {
                              String carrierCode, boolean outboundRetry, boolean allowOverReserve) {
         UUID parent=orderId!=null?orderId:inspectionId;
         UUID id=shipmentId(parent,request);
+        List<String> packingUrls = normalizePackingEvidence(request.packingEvidenceUrls());
         payload.put("client_order_code","SL"+id);
         String serialized=mapper.writeValueAsString(payload);
         var existing=shipments.findById(id);
         Shipment shipment;
         if (existing.isPresent()) {
             shipment=existing.get();
-            if (!sameRoute(payload,readMap(shipment.getPayload())) || !Objects.equals(request.reason(),shipment.getReason())) throw new ConflictException("requestId was already used with different shipment details");
+            if (!sameRoute(payload,readMap(shipment.getPayload())) || !Objects.equals(request.reason(),shipment.getReason())
+                    || !samePackingEvidence(packingUrls, shipment.getPackingEvidenceUrls())) throw new ConflictException("requestId was already used with different shipment details");
             if (shipment.getOrderCode()!=null || "LALAMOVE".equals(shipment.getProvider())) return new Prepared(id,false);
         } else {
             var siblings=orderId!=null?shipments.findByOrderIdOrderByCreatedAtAsc(orderId):shipments.findByInspectionOrderIdOrderByCreatedAtAsc(inspectionId);
@@ -629,17 +652,42 @@ public class ShipmentServiceImpl implements ShipmentService {
                     serialized=mapper.writeValueAsString(payload);
                 }
             }
+            if (!packingUrls.isEmpty() && reportEvidenceService != null) {
+                reportEvidenceService.validateOwner(actor, packingUrls);
+            }
             shipment=new Shipment(); shipment.setId(id); shipment.setOrderId(orderId); shipment.setInspectionOrderId(inspectionId);
             shipment.setSellerId(seller); shipment.setBuyerId(buyer); shipment.setRequestId(request.requestId()); shipment.setLeg(request.leg());
             shipment.setClientOrderCode("SL"+id); shipment.setPayload(serialized); shipment.setReason(request.reason()); shipment.setRequestedBy(actor);
+            shipment.setPackingEvidenceUrls(mapper.writeValueAsString(packingUrls));
             shipment.setStatus("CREATING"); shipment.setQuotedFee(fee);
             shipment.setProvider(carrierCode);
             var route = mapper.valueToTree(payload);
             shipmentMapper.snapshotRoute(shipment, ShippingPayloads.storedAddress(route, "from"),
                     ShippingPayloads.storedAddress(route, "to"));
             shipment=shipments.saveAndFlush(shipment);
+            if (!packingUrls.isEmpty() && reportEvidenceService != null) {
+                reportEvidenceService.bindToShipment(actor, shipment.getId(), packingUrls);
+            }
         }
         return new Prepared(id,true);
+    }
+
+    private List<String> normalizePackingEvidence(List<String> urls) {
+        if (urls == null || urls.isEmpty()) return List.of();
+        if (urls.size() > ReportEvidenceService.MAX_ATTACHMENTS_PER_SUBMISSION) {
+            throw new BadRequestException("Có thể đính kèm tối đa " + ReportEvidenceService.MAX_ATTACHMENTS_PER_SUBMISSION + " tệp bằng chứng đóng gói.");
+        }
+        if (urls.stream().anyMatch(url -> url == null || url.isBlank() || url.length() > 2048)) {
+            throw new BadRequestException("Đường dẫn tệp bằng chứng đóng gói không hợp lệ.");
+        }
+        if (new HashSet<>(urls).size() != urls.size()) {
+            throw new BadRequestException("Danh sách tệp bằng chứng đóng gói không được trùng lặp.");
+        }
+        return List.copyOf(urls);
+    }
+
+    private boolean samePackingEvidence(List<String> requested, String storedJson) {
+        return Objects.equals(requested, ShipmentMapper.parsePackingEvidenceUrls(storedJson));
     }
     private boolean blocksNewHubShipment(Shipment shipment) {
         return !"CANCELLED".equals(shipment.getStatus()) && !canRebookFailedHubShipment(shipment);

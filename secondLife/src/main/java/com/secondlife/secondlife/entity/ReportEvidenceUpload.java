@@ -35,6 +35,9 @@ public class ReportEvidenceUpload {
     @Column(name = "report_id")
     private UUID reportId;
 
+    @Column(name = "shipment_id")
+    private UUID shipmentId;
+
     @Column(name = "created_at", nullable = false, insertable = false, updatable = false)
     private Instant createdAt;
 }
