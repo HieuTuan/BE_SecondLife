@@ -65,7 +65,7 @@ public class SecurityConfig {
                         .requestMatchers("/api/auth/change-password").authenticated()
                         // Public auth endpoints
                         .requestMatchers("/api/auth/**").permitAll()
-                        .requestMatchers("/api/v1/health").permitAll()
+                        .requestMatchers("/api/v1/health", "/health").permitAll()
                         .requestMatchers("/ws/**").permitAll()
                         .requestMatchers("/api/v1/webhooks/sepay").permitAll()
                         .requestMatchers(HttpMethod.POST,"/api/v1/shipping/lalamove/callback").permitAll()
@@ -75,7 +75,10 @@ public class SecurityConfig {
                                 "/api/v1/policies/versions/*",
                                 "/api/v1/posts",
                                 "/api/v1/posts/*",
+                                "/api/v1/posts/*/reviews",
                                 "/api/v1/sellers/*/reputation",
+                                "/api/v1/sellers/*/reviews",
+                                "/api/v1/sellers/*/reviews/summary",
                                 "/api/v1/categories",
                                 "/api/v1/categories/**",
                                 "/api/v1/items",
@@ -130,6 +133,7 @@ public class SecurityConfig {
             effectiveHeaders.add("ngrok-skip-browser-warning");
         }
         configuration.setAllowedHeaders(effectiveHeaders);
+        configuration.setExposedHeaders(List.of("Content-Disposition"));
         configuration.setAllowCredentials(corsProperties.allowCredentials());
         configuration.setMaxAge(corsProperties.maxAgeSeconds());
 

@@ -119,4 +119,33 @@ public interface PostRepository extends JpaRepository<Post, UUID>, JpaSpecificat
     @Query(value = "SELECT 1 FROM pg_advisory_xact_lock(6002256281192384846)", nativeQuery = true)
     void lockForSubmission();
 
+    long countByStatus(String status);
+
+    long countByStatusNot(String status);
+
+    @Query("""
+        select p from Post p
+        where p.status in ('ACTIVE', 'SOLD')
+          and p.price is not null and p.price > 0
+          and p.createdAt >= :since
+          and p.itemId = :itemId
+        order by p.createdAt desc
+    """)
+    List<Post> findComparableListingsByItem(
+            @Param("itemId") UUID itemId,
+            @Param("since") Instant since,
+            Pageable pageable);
+
+    @Query("""
+        select p from Post p
+        where p.status in ('ACTIVE', 'SOLD')
+          and p.price is not null and p.price > 0
+          and p.createdAt >= :since
+          and p.categoryId = :categoryId
+        order by p.createdAt desc
+    """)
+    List<Post> findComparableListingsByCategory(
+            @Param("categoryId") UUID categoryId,
+            @Param("since") Instant since,
+            Pageable pageable);
 }

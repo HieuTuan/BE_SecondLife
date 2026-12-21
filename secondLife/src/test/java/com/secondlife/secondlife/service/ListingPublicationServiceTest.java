@@ -2,6 +2,7 @@ package com.secondlife.secondlife.service;
 
 import com.secondlife.secondlife.dto.response.InspectionQuoteResponse;
 import com.secondlife.secondlife.entity.InspectionOrder;
+import com.secondlife.secondlife.entity.Item;
 import com.secondlife.secondlife.entity.Negotiation;
 import com.secondlife.secondlife.entity.Post;
 import com.secondlife.secondlife.entity.User;
@@ -174,8 +175,51 @@ class ListingPublicationServiceTest {
         inspection.setNegotiation(negotiation);
 
         service.restoreAfterInspectionReturn(inspection.getId());
-        assertEquals("RESERVED", post.getStatus());
+        // Lazy Locking: ACCEPTED negotiation does not hold RESERVED on the post
+        assertEquals("ACTIVE", post.getStatus());
         verify(posts, times(2)).save(post);
+    }
+
+    @Test
+    void enforcesHighValuePreListingBasedOnItemInspectionSupport() {
+        var posts = mock(PostRepository.class);
+        var inspections = mock(InspectionOrderRepository.class);
+        var service = service(posts, inspections, 90, 2);
+        User seller = new User();
+        seller.setId(UUID.randomUUID());
+
+        Item basket = new Item();
+        basket.setId(UUID.randomUUID());
+        basket.setName("Giỏ đựng đồ giặt");
+        basket.setInspectionSupported(false);
+
+        Post disabledItemHighValue = new Post();
+        disabledItemHighValue.setId(UUID.randomUUID());
+        disabledItemHighValue.setUser(seller);
+        disabledItemHighValue.setItem(basket);
+        disabledItemHighValue.setPrice(new BigDecimal("500"));
+
+        service.accept(disabledItemHighValue);
+        assertEquals("ACTIVE", disabledItemHighValue.getStatus());
+        assertFalse(disabledItemHighValue.getMandatoryInspection());
+        verify(inspections, never()).save(any());
+
+        Item fridge = new Item();
+        fridge.setId(UUID.randomUUID());
+        fridge.setName("Tủ lạnh");
+        fridge.setInspectionSupported(true);
+        fridge.setMandatoryHighValueInspection(false);
+
+        Post supportedHighValue = new Post();
+        supportedHighValue.setId(UUID.randomUUID());
+        supportedHighValue.setUser(seller);
+        supportedHighValue.setItem(fridge);
+        supportedHighValue.setPrice(new BigDecimal("500"));
+
+        service.accept(supportedHighValue);
+        assertEquals("PENDING_INSPECTION", supportedHighValue.getStatus());
+        assertTrue(supportedHighValue.getMandatoryInspection());
+        verify(inspections, times(1)).save(any());
     }
 
     private static ListingPublicationService service(PostRepository posts, InspectionOrderRepository inspections,

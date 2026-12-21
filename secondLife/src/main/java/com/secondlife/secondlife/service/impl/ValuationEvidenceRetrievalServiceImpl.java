@@ -1,0 +1,720 @@
+package com.secondlife.secondlife.service.impl;
+
+import com.secondlife.secondlife.dto.response.ValuationEvidenceItemResponse;
+import com.secondlife.secondlife.entity.AiValuationPolicy;
+import com.secondlife.secondlife.entity.Item;
+import com.secondlife.secondlife.entity.Order;
+import com.secondlife.secondlife.entity.Post;
+import com.secondlife.secondlife.entity.ValuationMarketReference;
+import com.secondlife.secondlife.entity.ValuationWebGroundingCache;
+import com.secondlife.secondlife.enums.ValuationPricingRegime;
+import com.secondlife.secondlife.integration.ai.GoogleSearchPriceGroundingClient;
+import com.secondlife.secondlife.repository.ItemRepository;
+import com.secondlife.secondlife.repository.OrderRepository;
+import com.secondlife.secondlife.repository.PostRepository;
+import com.secondlife.secondlife.repository.ValuationMarketReferenceRepository;
+import com.secondlife.secondlife.repository.ValuationWebGroundingCacheRepository;
+import com.secondlife.secondlife.service.ValuationEvidenceRetrievalService;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
+
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.text.Normalizer;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class ValuationEvidenceRetrievalServiceImpl implements ValuationEvidenceRetrievalService {
+
+    private static final TypeReference<List<ValuationEvidenceItemResponse>> EVIDENCE_LIST_TYPE =
+            new TypeReference<>() {};
+
+    private final OrderRepository orderRepository;
+    private final PostRepository postRepository;
+    private final ItemRepository itemRepository;
+    private final ValuationMarketReferenceRepository referenceRepository;
+    private final ValuationWebGroundingCacheRepository webCacheRepository;
+    private final GoogleSearchPriceGroundingClient googleSearchClient;
+    private final ObjectMapper objectMapper;
+
+    @Override
+    @Transactional
+    public ValuationEvidenceBundle retrieve(ValuationQuery query, AiValuationPolicy policy) {
+        Item item = query.itemId() == null ? null : itemRepository.findById(query.itemId()).orElse(null);
+        ValuationPricingRegime regime = item != null && item.getPricingRegime() != null
+                ? item.getPricingRegime()
+                : ValuationPricingRegime.STANDARD_DEPRECIATION;
+        BigDecimal annualDepRate = item != null && item.getAnnualDepreciationRate() != null
+                ? item.getAnnualDepreciationRate()
+                : policy.getDefaultAnnualDepreciationRate();
+
+        Set<String> queryTokens = tokenize(joinParts(query.brand(), query.itemName(), query.title()));
+        String normBrand = normalize(query.brand());
+
+        // --- TIER 1: Internal Comparable Sales RAG (Order COMPLETED + Post SOLD/ACTIVE) ---
+        int lookbackDays = Math.max(14, policy.getComparableLookbackDays());
+        Instant since = Instant.now().minus(lookbackDays, ChronoUnit.DAYS);
+        double halfLifeDays = regime == ValuationPricingRegime.STANDARD_DEPRECIATION ? 90.0 : 45.0;
+        double lambda = Math.log(2.0) / halfLifeDays;
+
+        List<ComparableSample> rawSamples = collectTier1Samples(query, since, normBrand, queryTokens, lambda);
+        List<ComparableSample> filteredSamples = filterOutliersByIqr(rawSamples);
+
+        BigDecimal compP25 = null;
+        BigDecimal compMedian = null;
+        BigDecimal compP75 = null;
+        BigDecimal compWeightedAnchor = null;
+        List<ValuationEvidenceItemResponse> allEvidences = new ArrayList<>();
+
+        if (!filteredSamples.isEmpty()) {
+            List<BigDecimal> sortedPrices = filteredSamples.stream()
+                    .map(ComparableSample::price)
+                    .sorted()
+                    .toList();
+            compP25 = percentile(sortedPrices, 0.25);
+            compMedian = percentile(sortedPrices, 0.50);
+            compP75 = percentile(sortedPrices, 0.75);
+            compWeightedAnchor = weightedAverage(filteredSamples);
+
+            filteredSamples.stream()
+                    .sorted(Comparator.comparingDouble(ComparableSample::totalWeight).reversed())
+                    .limit(5)
+                    .forEach(s -> allEvidences.add(ValuationEvidenceItemResponse.builder()
+                            .sourceTier("INTERNAL_COMPARABLE")
+                            .title(s.title())
+                            .priceMin(s.price())
+                            .priceMax(s.price())
+                            .referencePrice(s.price())
+                            .sourceName(s.completedOrder() ? "Giao dịch hoàn tất nội sàn" : "Tin đăng tham khảo nội sàn")
+                            .sourceUrl(null)
+                            .recordedAt(s.recordedAt())
+                            .similarityScore(round2(s.matchWeight()))
+                            .build()));
+        }
+
+        // --- TIER 2: Admin Market Reference RAG Knowledge Base ---
+        List<ScoredReference> matchedRefs = matchTier2References(query, normBrand, queryTokens);
+        boolean exactBenchmarkMatch = matchedRefs.stream().anyMatch(r -> r.score() >= 0.75);
+
+        BigDecimal benchMin = null;
+        BigDecimal benchMax = null;
+        BigDecimal newRetailPrice = null;
+        if (!matchedRefs.isEmpty()) {
+            // If matched benchmark declares APPRECIATING_OR_COLLECTIBLE or MARKET_INDEXED, respect more specific regime
+            ValuationMarketReference topRef = matchedRefs.get(0).ref();
+            if (regime == ValuationPricingRegime.STANDARD_DEPRECIATION
+                    && topRef.getPricingRegime() != null
+                    && topRef.getPricingRegime() != ValuationPricingRegime.STANDARD_DEPRECIATION
+                    && matchedRefs.get(0).score() >= 0.60) {
+                regime = topRef.getPricingRegime();
+            }
+
+            List<BigDecimal> mins = matchedRefs.stream().map(r -> r.ref().getUsedPriceMin()).sorted().toList();
+            List<BigDecimal> maxs = matchedRefs.stream().map(r -> r.ref().getUsedPriceMax()).sorted().toList();
+            benchMin = percentile(mins, 0.50);
+            benchMax = percentile(maxs, 0.50);
+            newRetailPrice = matchedRefs.stream()
+                    .map(r -> r.ref().getNewRetailPrice())
+                    .filter(p -> p != null && p.signum() > 0)
+                    .findFirst()
+                    .orElse(null);
+
+            for (ScoredReference sr : matchedRefs.stream().limit(4).toList()) {
+                ValuationMarketReference ref = sr.ref();
+                BigDecimal mid = ref.getUsedPriceMin().add(ref.getUsedPriceMax())
+                        .divide(BigDecimal.valueOf(2), 0, RoundingMode.HALF_UP);
+                allEvidences.add(ValuationEvidenceItemResponse.builder()
+                        .sourceTier("ADMIN_BENCHMARK")
+                        .title(joinParts(ref.getBrand(), ref.getModelKeyword()))
+                        .priceMin(ref.getUsedPriceMin())
+                        .priceMax(ref.getUsedPriceMax())
+                        .referencePrice(mid)
+                        .sourceName(ref.getSourceName())
+                        .sourceUrl(ref.getSourceUrl())
+                        .recordedAt(ref.getReferenceDate() != null
+                                ? ref.getReferenceDate().atStartOfDay().toInstant(ZoneOffset.UTC)
+                                : ref.getUpdatedAt())
+                        .similarityScore(round2(sr.score()))
+                        .build());
+            }
+        }
+
+        // --- TIER 3: Conditional Last-Resort Google Search Grounding (with 5-layer rate-limit defense) ---
+        boolean needsTier3 = policy.isGoogleSearchGroundingEnabled()
+                && filteredSamples.size() < policy.getMinComparableSamples()
+                && !exactBenchmarkMatch;
+
+        BigDecimal webMin = null;
+        BigDecimal webMax = null;
+        int webSourceCount = 0;
+        boolean webCacheHit = false;
+
+        if (needsTier3) {
+            Tier3Outcome tier3 = resolveTier3WithCacheAndQuota(query, policy);
+            webMin = tier3.min();
+            webMax = tier3.max();
+            webCacheHit = tier3.cacheHit();
+            webSourceCount = tier3.sources().size();
+            allEvidences.addAll(tier3.sources());
+        }
+
+        // --- Combine Anchors across available tiers ---
+        CombinedAnchor combined = combineAnchors(
+                filteredSamples.size(), policy.getMinComparableSamples(),
+                compP25, compWeightedAnchor, compP75,
+                benchMin, benchMax,
+                webMin, webMax);
+
+        String summary = buildEvidenceSummary(
+                filteredSamples.size(), matchedRefs.size(), webSourceCount,
+                compP25, compP75, benchMin, benchMax, webMin, webMax, webCacheHit);
+
+        String promptBlock = buildPromptGroundingBlock(
+                regime, annualDepRate,
+                filteredSamples.size(), compP25, compWeightedAnchor, compP75,
+                matchedRefs.size(), benchMin, benchMax, newRetailPrice,
+                webSourceCount, webMin, webMax, allEvidences);
+
+        return new ValuationEvidenceBundle(
+                regime,
+                annualDepRate,
+                filteredSamples.size(),
+                matchedRefs.size(),
+                webSourceCount,
+                exactBenchmarkMatch,
+                webCacheHit,
+                compP25,
+                compMedian,
+                compP75,
+                compWeightedAnchor,
+                benchMin,
+                benchMax,
+                newRetailPrice,
+                webMin,
+                webMax,
+                combined.min(),
+                combined.median(),
+                combined.max(),
+                combined.crossTierSpreadRatio(),
+                allEvidences,
+                summary,
+                promptBlock
+        );
+    }
+
+    private List<ComparableSample> collectTier1Samples(
+            ValuationQuery query,
+            Instant since,
+            String normBrand,
+            Set<String> queryTokens,
+            double lambda) {
+        if (query.itemId() == null && query.categoryId() == null) {
+            return List.of();
+        }
+        Map<UUID, ComparableSample> byPostId = new LinkedHashMap<>();
+        Instant now = Instant.now();
+
+        List<Order> completedOrders = query.itemId() != null
+                ? orderRepository.findCompletedComparablesByItem(query.itemId(), since, PageRequest.of(0, 40))
+                : orderRepository.findCompletedComparablesByCategory(query.categoryId(), since, PageRequest.of(0, 40));
+        for (Order order : completedOrders) {
+            Post p = order.getPost();
+            if (p == null || order.getFinalPrice() == null || order.getFinalPrice().signum() <= 0) continue;
+            if (query.excludePostId() != null && query.excludePostId().equals(p.getId())) continue;
+            double matchW = computeMatchWeight(query.itemId(), normBrand, queryTokens, p.getItemId(), p.getBrand(), p.getTitle());
+            if (matchW <= 0) continue;
+            long ageDays = Math.max(0, Duration.between(order.getCreatedAt(), now).toDays());
+            double timeW = Math.exp(-lambda * ageDays);
+            double totalW = timeW * matchW * 1.0; // Completed order = 1.0
+            byPostId.put(p.getId(), new ComparableSample(
+                    p.getTitle() != null ? p.getTitle() : "Đơn hàng hoàn tất",
+                    order.getFinalPrice(),
+                    order.getCreatedAt(),
+                    true,
+                    matchW,
+                    totalW));
+        }
+
+        List<Post> listings = query.itemId() != null
+                ? postRepository.findComparableListingsByItem(query.itemId(), since, PageRequest.of(0, 40))
+                : postRepository.findComparableListingsByCategory(query.categoryId(), since, PageRequest.of(0, 40));
+        for (Post p : listings) {
+            if (query.excludePostId() != null && query.excludePostId().equals(p.getId())) continue;
+            if (byPostId.containsKey(p.getId()) || p.getPrice() == null || p.getPrice().signum() <= 0) continue;
+            double matchW = computeMatchWeight(query.itemId(), normBrand, queryTokens, p.getItemId(), p.getBrand(), p.getTitle());
+            if (matchW <= 0) continue;
+            long ageDays = Math.max(0, Duration.between(p.getCreatedAt(), now).toDays());
+            double timeW = Math.exp(-lambda * ageDays);
+            double typeW = "SOLD".equalsIgnoreCase(p.getStatus()) ? 0.90 : 0.50;
+            double totalW = timeW * matchW * typeW;
+            byPostId.put(p.getId(), new ComparableSample(
+                    p.getTitle() != null ? p.getTitle() : "Tin đăng nội sàn",
+                    p.getPrice(),
+                    p.getCreatedAt(),
+                    "SOLD".equalsIgnoreCase(p.getStatus()),
+                    matchW,
+                    totalW));
+        }
+        return new ArrayList<>(byPostId.values());
+    }
+
+    static List<ComparableSample> filterOutliersByIqr(List<ComparableSample> samples) {
+        if (samples.size() < 4) {
+            return samples;
+        }
+        List<BigDecimal> sorted = samples.stream().map(ComparableSample::price).sorted().toList();
+        BigDecimal q1 = percentile(sorted, 0.25);
+        BigDecimal q3 = percentile(sorted, 0.75);
+        BigDecimal iqr = q3.subtract(q1);
+        if (iqr.signum() <= 0) {
+            return samples;
+        }
+        BigDecimal fence = iqr.multiply(new BigDecimal("1.5"));
+        BigDecimal low = q1.subtract(fence);
+        BigDecimal high = q3.add(fence);
+        List<ComparableSample> kept = samples.stream()
+                .filter(s -> s.price().compareTo(low) >= 0 && s.price().compareTo(high) <= 0)
+                .toList();
+        return kept.isEmpty() ? samples : kept;
+    }
+
+    private List<ScoredReference> matchTier2References(
+            ValuationQuery query,
+            String normBrand,
+            Set<String> queryTokens) {
+        List<ValuationMarketReference> allActive = referenceRepository.findByActiveTrueOrderByUpdatedAtDesc();
+        List<ScoredReference> scored = new ArrayList<>();
+
+        for (ValuationMarketReference ref : allActive) {
+            double score = 0.0;
+            if (query.itemId() != null && query.itemId().equals(ref.getItemId())) {
+                score += 0.45;
+            } else if (query.categoryId() != null && query.categoryId().equals(ref.getCategoryId())) {
+                score += 0.20;
+            }
+
+            String refBrand = normalize(ref.getBrand());
+            if (!normBrand.isEmpty() && !refBrand.isEmpty()) {
+                if (normBrand.equals(refBrand) || normBrand.contains(refBrand) || refBrand.contains(normBrand)) {
+                    score += 0.30;
+                }
+            }
+
+            Set<String> refTokens = tokenize(joinParts(ref.getBrand(), ref.getModelKeyword(), ref.getSearchKeywords()));
+            double overlap = jaccardOverlap(queryTokens, refTokens);
+            score += overlap * 0.45;
+
+            if (score >= 0.35) {
+                scored.add(new ScoredReference(ref, Math.min(1.0, score)));
+            }
+        }
+
+        scored.sort(Comparator.comparingDouble(ScoredReference::score).reversed());
+        return scored.stream().limit(5).toList();
+    }
+
+    private Tier3Outcome resolveTier3WithCacheAndQuota(ValuationQuery query, AiValuationPolicy policy) {
+        String queryText = joinParts(query.itemName(), query.brand(), query.title());
+        if (queryText.isBlank()) {
+            return Tier3Outcome.empty();
+        }
+        String cacheKey = buildCacheKey(query.itemId(), query.brand(), query.title());
+        Instant now = Instant.now();
+
+        // Layer 2: Check DB Cache (TTL configurable, default 72h)
+        Optional<ValuationWebGroundingCache> cachedOpt = webCacheRepository.findByCacheKey(cacheKey);
+        if (cachedOpt.isPresent()) {
+            ValuationWebGroundingCache cached = cachedOpt.get();
+            if (cached.getExpiresAt() != null && cached.getExpiresAt().isAfter(now)) {
+                cached.setHitCount(cached.getHitCount() + 1);
+                webCacheRepository.save(cached);
+                List<ValuationEvidenceItemResponse> sources = parseCachedSources(cached.getSourcesJson());
+                return new Tier3Outcome(cached.getEstimatedMin(), cached.getEstimatedMax(), sources, true);
+            }
+        }
+
+        // Layer 3: Daily Quota Guard + Circuit Breaker check
+        long usedLast24h = webCacheRepository.countByFetchedAtAfter(now.minus(24, ChronoUnit.HOURS));
+        if (usedLast24h >= policy.getGoogleSearchDailyLimit()) {
+            log.warn("Google Search Grounding daily limit ({}/{}) reached; skipping live call",
+                    usedLast24h, policy.getGoogleSearchDailyLimit());
+            return Tier3Outcome.empty();
+        }
+
+        Optional<GoogleSearchPriceGroundingClient.WebGroundingResult> liveOpt =
+                googleSearchClient.searchMarketPrice(queryText, policy.getGoogleSearchTimeoutMs());
+        if (liveOpt.isEmpty()) {
+            return Tier3Outcome.empty();
+        }
+
+        GoogleSearchPriceGroundingClient.WebGroundingResult live = liveOpt.get();
+        ValuationWebGroundingCache entry = cachedOpt.orElseGet(ValuationWebGroundingCache::new);
+        entry.setCacheKey(cacheKey);
+        entry.setItemId(query.itemId());
+        entry.setQueryText(queryText);
+        entry.setEstimatedMin(live.estimatedMin());
+        entry.setEstimatedMax(live.estimatedMax());
+        entry.setSourcesJson(writeSourcesJson(live.sources()));
+        entry.setFetchedAt(now);
+        entry.setExpiresAt(now.plus(Math.max(1, policy.getGoogleSearchCacheTtlHours()), ChronoUnit.HOURS));
+        webCacheRepository.save(entry);
+
+        return new Tier3Outcome(live.estimatedMin(), live.estimatedMax(), live.sources(), false);
+    }
+
+    private CombinedAnchor combineAnchors(
+            int compCount,
+            int minComparableSamples,
+            BigDecimal compP25,
+            BigDecimal compWeighted,
+            BigDecimal compP75,
+            BigDecimal benchMin,
+            BigDecimal benchMax,
+            BigDecimal webMin,
+            BigDecimal webMax) {
+        BigDecimal benchMid = midpoint(benchMin, benchMax);
+        BigDecimal webMid = midpoint(webMin, webMax);
+
+        List<BigDecimal> tierMids = new ArrayList<>();
+        if (compWeighted != null) tierMids.add(compWeighted);
+        if (benchMid != null) tierMids.add(benchMid);
+        if (webMid != null) tierMids.add(webMid);
+
+        double spreadRatio = 0.0;
+        if (tierMids.size() >= 2) {
+            BigDecimal lo = tierMids.stream().min(BigDecimal::compareTo).orElse(BigDecimal.ZERO);
+            BigDecimal hi = tierMids.stream().max(BigDecimal::compareTo).orElse(BigDecimal.ZERO);
+            if (lo.signum() > 0) {
+                spreadRatio = hi.subtract(lo).divide(lo, 4, RoundingMode.HALF_UP).doubleValue();
+            }
+        }
+
+        BigDecimal anchorMid;
+        BigDecimal anchorMin;
+        BigDecimal anchorMax;
+
+        if (compWeighted != null && compCount >= minComparableSamples && benchMid != null) {
+            // Formula: 70% Tier 1 + 30% Tier 2
+            anchorMid = compWeighted.multiply(new BigDecimal("0.70"))
+                    .add(benchMid.multiply(new BigDecimal("0.30")))
+                    .setScale(0, RoundingMode.HALF_UP);
+            anchorMin = compP25 != null && benchMin != null
+                    ? compP25.multiply(new BigDecimal("0.70")).add(benchMin.multiply(new BigDecimal("0.30"))).setScale(0, RoundingMode.HALF_UP)
+                    : (compP25 != null ? compP25 : benchMin);
+            anchorMax = compP75 != null && benchMax != null
+                    ? compP75.multiply(new BigDecimal("0.70")).add(benchMax.multiply(new BigDecimal("0.30"))).setScale(0, RoundingMode.HALF_UP)
+                    : (compP75 != null ? compP75 : benchMax);
+        } else if (compWeighted != null && compCount >= minComparableSamples) {
+            anchorMid = compWeighted;
+            anchorMin = compP25 != null ? compP25 : compWeighted;
+            anchorMax = compP75 != null ? compP75 : compWeighted;
+        } else if (benchMid != null && compWeighted != null) {
+            anchorMid = compWeighted.multiply(new BigDecimal("0.50"))
+                    .add(benchMid.multiply(new BigDecimal("0.50")))
+                    .setScale(0, RoundingMode.HALF_UP);
+            anchorMin = minNonNull(compP25, benchMin);
+            anchorMax = maxNonNull(compP75, benchMax);
+        } else if (benchMid != null) {
+            anchorMid = benchMid;
+            anchorMin = benchMin;
+            anchorMax = benchMax;
+        } else if (compWeighted != null && webMid != null) {
+            anchorMid = compWeighted.multiply(new BigDecimal("0.55"))
+                    .add(webMid.multiply(new BigDecimal("0.45")))
+                    .setScale(0, RoundingMode.HALF_UP);
+            anchorMin = minNonNull(compP25, webMin);
+            anchorMax = maxNonNull(compP75, webMax);
+        } else if (compWeighted != null) {
+            anchorMid = compWeighted;
+            anchorMin = compP25 != null ? compP25 : compWeighted;
+            anchorMax = compP75 != null ? compP75 : compWeighted;
+        } else if (webMid != null) {
+            anchorMid = webMid;
+            anchorMin = webMin != null ? webMin : webMid;
+            anchorMax = webMax != null ? webMax : webMid;
+        } else {
+            return new CombinedAnchor(null, null, null, 0.0);
+        }
+        return new CombinedAnchor(anchorMin, anchorMid, anchorMax, spreadRatio);
+    }
+
+    private double computeMatchWeight(
+            UUID queryItemId,
+            String normBrand,
+            Set<String> queryTokens,
+            UUID candidateItemId,
+            String candidateBrand,
+            String candidateTitle) {
+        boolean sameItem = queryItemId != null && queryItemId.equals(candidateItemId);
+        String candBrand = normalize(candidateBrand);
+        boolean sameBrand = !normBrand.isEmpty() && !candBrand.isEmpty()
+                && (normBrand.equals(candBrand) || normBrand.contains(candBrand) || candBrand.contains(normBrand));
+        double tokenOverlap = jaccardOverlap(queryTokens, tokenize(joinParts(candidateBrand, candidateTitle)));
+
+        if (sameItem && sameBrand && tokenOverlap >= 0.25) return 1.0;
+        if (sameItem && sameBrand) return 0.75;
+        if (sameItem) return 0.45 + Math.min(0.25, tokenOverlap * 0.5);
+        if (sameBrand && tokenOverlap >= 0.30) return 0.45;
+        return 0.0;
+    }
+
+    private String buildEvidenceSummary(
+            int compCount,
+            int benchCount,
+            int webCount,
+            BigDecimal compP25,
+            BigDecimal compP75,
+            BigDecimal benchMin,
+            BigDecimal benchMax,
+            BigDecimal webMin,
+            BigDecimal webMax,
+            boolean webCacheHit) {
+        List<String> parts = new ArrayList<>();
+        if (compCount > 0) {
+            String range = compP25 != null && compP75 != null
+                    ? " (P25-P75: " + formatVndPlain(compP25) + " - " + formatVndPlain(compP75) + " VND)"
+                    : "";
+            parts.add(compCount + " giao dịch/tin đăng nội sàn" + range);
+        }
+        if (benchCount > 0) {
+            String range = benchMin != null && benchMax != null
+                    ? " (" + formatVndPlain(benchMin) + " - " + formatVndPlain(benchMax) + " VND)"
+                    : "";
+            parts.add(benchCount + " chuẩn giá hệ thống RAG" + range);
+        }
+        if (webCount > 0) {
+            String range = webMin != null && webMax != null
+                    ? " (" + formatVndPlain(webMin) + " - " + formatVndPlain(webMax) + " VND)"
+                    : "";
+            parts.add(webCount + " nguồn thị trường web" + (webCacheHit ? " [Cache]" : "") + range);
+        }
+        if (parts.isEmpty()) {
+            return "Chưa tìm thấy giao dịch nội sàn, chuẩn giá RAG hoặc nguồn thị trường trực tuyến phù hợp.";
+        }
+        return "Căn cứ dữ liệu: " + String.join(" | ", parts) + ".";
+    }
+
+    private String buildPromptGroundingBlock(
+            ValuationPricingRegime regime,
+            BigDecimal annualDepRate,
+            int compCount,
+            BigDecimal compP25,
+            BigDecimal compWeighted,
+            BigDecimal compP75,
+            int benchCount,
+            BigDecimal benchMin,
+            BigDecimal benchMax,
+            BigDecimal newRetailPrice,
+            int webCount,
+            BigDecimal webMin,
+            BigDecimal webMax,
+            List<ValuationEvidenceItemResponse> evidences) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("CHẾ ĐỘ ĐỊNH GIÁ ÁP DỤNG: ").append(regime.name());
+        if (regime == ValuationPricingRegime.STANDARD_DEPRECIATION) {
+            sb.append(" (Khấu hao chuẩn đồ gia dụng, tỷ lệ tham chiếu ")
+                    .append(annualDepRate.multiply(BigDecimal.valueOf(100)).setScale(1, RoundingMode.HALF_UP))
+                    .append("%/năm; không định giá đồ cũ vượt 95% giá mua mới)");
+        } else if (regime == ValuationPricingRegime.MARKET_INDEXED) {
+            sb.append(" (Biến động theo thị trường: KHÔNG ép giảm giá theo năm mua, ưu tiên giá thị trường gần nhất)");
+        } else {
+            sb.append(" (Hàng hiếm/vintage/có thể tăng giá: TẮT khấu hao theo năm, KHÔNG khóa trần theo giá mua gốc, định giá hoàn toàn theo bằng chứng thị trường)");
+        }
+        sb.append("\n");
+        if (compCount > 0) {
+            sb.append("- Tầng 1 (Nội sàn - ").append(compCount).append(" mẫu sau lọc IQR): ")
+                    .append("P25=").append(compP25).append(", WeightedAnchor=").append(compWeighted)
+                    .append(", P75=").append(compP75).append(" VND\n");
+        }
+        if (benchCount > 0) {
+            sb.append("- Tầng 2 (Kho chuẩn giá RAG Admin - ").append(benchCount).append(" mốc): ")
+                    .append("UsedRange=").append(benchMin).append("..").append(benchMax).append(" VND");
+            if (newRetailPrice != null) {
+                sb.append(", NewRetailPrice=").append(newRetailPrice).append(" VND");
+            }
+            sb.append("\n");
+        }
+        if (webCount > 0) {
+            sb.append("- Tầng 3 (Google Search Grounding - ").append(webCount).append(" nguồn): ")
+                    .append("MarketRange=").append(webMin).append("..").append(webMax).append(" VND\n");
+        }
+        if (!evidences.isEmpty()) {
+            sb.append("- Chi tiết nguồn tham chiếu:\n");
+            for (ValuationEvidenceItemResponse e : evidences.stream().limit(6).toList()) {
+                sb.append("  * [").append(e.sourceTier()).append("] ").append(e.title())
+                        .append(" | ").append(e.sourceName());
+                if (e.referencePrice() != null) {
+                    sb.append(" | ~").append(e.referencePrice()).append(" VND");
+                }
+                sb.append("\n");
+            }
+        }
+        return sb.toString();
+    }
+
+    static BigDecimal percentile(List<BigDecimal> sorted, double p) {
+        if (sorted.isEmpty()) return null;
+        if (sorted.size() == 1) return sorted.get(0);
+        double index = p * (sorted.size() - 1);
+        int lo = (int) Math.floor(index);
+        int hi = (int) Math.ceil(index);
+        if (lo == hi) return sorted.get(lo);
+        BigDecimal frac = BigDecimal.valueOf(index - lo);
+        return sorted.get(lo)
+                .add(sorted.get(hi).subtract(sorted.get(lo)).multiply(frac))
+                .setScale(0, RoundingMode.HALF_UP);
+    }
+
+    static BigDecimal weightedAverage(List<ComparableSample> samples) {
+        double sumWeighted = 0.0;
+        double sumWeights = 0.0;
+        for (ComparableSample s : samples) {
+            sumWeighted += s.price().doubleValue() * s.totalWeight();
+            sumWeights += s.totalWeight();
+        }
+        if (sumWeights <= 0) {
+            return samples.get(0).price();
+        }
+        return BigDecimal.valueOf(sumWeighted / sumWeights).setScale(0, RoundingMode.HALF_UP);
+    }
+
+    private BigDecimal midpoint(BigDecimal a, BigDecimal b) {
+        if (a == null && b == null) return null;
+        if (a == null) return b;
+        if (b == null) return a;
+        return a.add(b).divide(BigDecimal.valueOf(2), 0, RoundingMode.HALF_UP);
+    }
+
+    private BigDecimal minNonNull(BigDecimal a, BigDecimal b) {
+        if (a == null) return b;
+        if (b == null) return a;
+        return a.min(b);
+    }
+
+    private BigDecimal maxNonNull(BigDecimal a, BigDecimal b) {
+        if (a == null) return b;
+        if (b == null) return a;
+        return a.max(b);
+    }
+
+    private String buildCacheKey(UUID itemId, String brand, String title) {
+        String key = (itemId != null ? itemId.toString() : "none")
+                + "|" + normalize(brand)
+                + "|" + normalize(title);
+        return key.length() > 250 ? key.substring(0, 250) : key;
+    }
+
+    private List<ValuationEvidenceItemResponse> parseCachedSources(String json) {
+        if (json == null || json.isBlank()) return List.of();
+        try {
+            List<ValuationEvidenceItemResponse> list = objectMapper.readValue(json, EVIDENCE_LIST_TYPE);
+            return list == null ? List.of() : list;
+        } catch (Exception ignored) {
+            return List.of();
+        }
+    }
+
+    private String writeSourcesJson(List<ValuationEvidenceItemResponse> sources) {
+        try {
+            return objectMapper.writeValueAsString(sources == null ? List.of() : sources);
+        } catch (Exception ignored) {
+            return "[]";
+        }
+    }
+
+    static String normalize(String text) {
+        if (text == null || text.isBlank()) return "";
+        String decomposed = Normalizer.normalize(text.toLowerCase(Locale.ROOT), Normalizer.Form.NFD);
+        return decomposed.replaceAll("\\p{InCombiningDiacriticalMarks}+", "")
+                .replace('đ', 'd')
+                .replaceAll("[^a-z0-9\\s]", " ")
+                .replaceAll("\\s+", " ")
+                .trim();
+    }
+
+    static Set<String> tokenize(String text) {
+        String norm = normalize(text);
+        if (norm.isEmpty()) return Set.of();
+        Set<String> tokens = new HashSet<>();
+        for (String tok : norm.split(" ")) {
+            if (tok.length() >= 2) tokens.add(tok);
+        }
+        return tokens;
+    }
+
+    static double jaccardOverlap(Set<String> a, Set<String> b) {
+        if (a.isEmpty() || b.isEmpty()) return 0.0;
+        long intersection = a.stream().filter(b::contains).count();
+        if (intersection == 0) return 0.0;
+        int union = a.size() + b.size() - (int) intersection;
+        return union <= 0 ? 0.0 : (double) intersection / union;
+    }
+
+    private String joinParts(String... parts) {
+        List<String> nonEmpty = new ArrayList<>();
+        for (String p : parts) {
+            if (p != null && !p.isBlank()) nonEmpty.add(p.trim());
+        }
+        return String.join(" ", nonEmpty);
+    }
+
+    private double round2(double v) {
+        return Math.round(v * 100.0) / 100.0;
+    }
+
+    private String formatVndPlain(BigDecimal value) {
+        return value == null ? "0" : String.format(Locale.US, "%,.0f", value).replace(',', '.');
+    }
+
+    record ComparableSample(
+            String title,
+            BigDecimal price,
+            Instant recordedAt,
+            boolean completedOrder,
+            double matchWeight,
+            double totalWeight
+    ) {
+    }
+
+    private record ScoredReference(ValuationMarketReference ref, double score) {
+    }
+
+    private record Tier3Outcome(
+            BigDecimal min,
+            BigDecimal max,
+            List<ValuationEvidenceItemResponse> sources,
+            boolean cacheHit
+    ) {
+        static Tier3Outcome empty() {
+            return new Tier3Outcome(null, null, List.of(), false);
+        }
+    }
+
+    private record CombinedAnchor(
+            BigDecimal min,
+            BigDecimal median,
+            BigDecimal max,
+            double crossTierSpreadRatio
+    ) {
+    }
+}

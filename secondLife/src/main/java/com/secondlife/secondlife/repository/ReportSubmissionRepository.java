@@ -14,4 +14,6 @@ public interface ReportSubmissionRepository extends JpaRepository<ReportSubmissi
     Page<ReportSubmission> findByReportIdOrderByCreatedAtAscIdAsc(UUID reportId, Pageable pageable);
 
     Page<ReportSubmission> findByReportIdAndAuthorIdOrderByCreatedAtAscIdAsc(UUID reportId, UUID authorId, Pageable pageable);
+
+    long countByReportIdAndAuthorId(UUID reportId, UUID authorId);
 }

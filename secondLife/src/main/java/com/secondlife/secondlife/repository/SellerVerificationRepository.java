@@ -91,4 +91,8 @@ public interface SellerVerificationRepository extends JpaRepository<SellerVerifi
     List<UUID> findDueRecoveryIds(@Param("now") Instant now,
                                   @Param("maxAttempts") int maxAttempts,
                                   Pageable pageable);
+
+    long countByStatus(SellerVerificationStatus status);
+
+    long countByStatusIn(Collection<SellerVerificationStatus> statuses);
 }

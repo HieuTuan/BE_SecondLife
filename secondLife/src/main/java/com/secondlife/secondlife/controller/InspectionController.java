@@ -15,6 +15,7 @@ import com.secondlife.secondlife.dto.request.ShippingAddress;
 import com.secondlife.secondlife.dto.response.InspectionCenterOptionResponse;
 import com.secondlife.secondlife.dto.response.InspectionCheckInCodeResponse;
 import com.secondlife.secondlife.dto.response.InspectionOrderResponse;
+import com.secondlife.secondlife.dto.response.InspectionProposalContextResponse;
 import com.secondlife.secondlife.dto.response.InspectionQuoteResponse;
 import com.secondlife.secondlife.dto.response.InspectionReturnFeeResponse;
 import com.secondlife.secondlife.dto.response.InspectionSealLogResponse;
@@ -71,8 +72,22 @@ public class InspectionController {
 
     @PostMapping("/quote")
     @Operation(summary = "Tính toán báo giá chi tiết kiểm định cho bài đăng (cả 2 gói Tại nhà và Tại trung tâm)")
-    public ResponseEntity<InspectionQuoteResponse> getQuote(@Valid @RequestBody InspectionQuoteRequest request) {
-        return ResponseEntity.ok(pricingService.quote(request));
+    public ResponseEntity<InspectionQuoteResponse> getQuote(
+            @AuthenticationPrincipal CustomUserDetails userDetails,
+            @Valid @RequestBody InspectionQuoteRequest request) {
+        InspectionQuoteResponse quote = pricingService.quote(request);
+        UUID viewerBuyerId = userDetails != null ? currentUserProvider.resolveUserId(userDetails) : null;
+        InspectionQuoteResponse enriched = inspectionService.enrichQuoteProposalContext(quote, request.postId(), viewerBuyerId);
+        return ResponseEntity.ok(enriched != null ? enriched : quote);
+    }
+
+    @GetMapping("/posts/{postId}/proposal-context")
+    @Operation(summary = "Kiểm tra số đơn kiểm định đang hoạt động của buyer và các đề xuất cạnh tranh trên bài đăng")
+    public ApiResponse<InspectionProposalContextResponse> getProposalContext(
+            @AuthenticationPrincipal CustomUserDetails userDetails,
+            @PathVariable UUID postId) {
+        UUID viewerBuyerId = currentUserProvider.resolveUserId(userDetails);
+        return ApiResponse.success(inspectionService.getProposalContext(postId, viewerBuyerId));
     }
 
     @GetMapping("/centers")

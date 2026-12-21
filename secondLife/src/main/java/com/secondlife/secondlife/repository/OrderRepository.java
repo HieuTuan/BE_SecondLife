@@ -3,6 +3,7 @@ package com.secondlife.secondlife.repository;
 import com.secondlife.secondlife.config.JpaRepositoryConfiguration.RefreshOperations;
 import com.secondlife.secondlife.entity.Order;
 import com.secondlife.secondlife.enums.EscrowStatus;
+import com.secondlife.secondlife.enums.OrderPaymentMethod;
 import com.secondlife.secondlife.enums.OrderStatus;
 
 import jakarta.persistence.LockModeType;
@@ -274,6 +275,36 @@ public interface OrderRepository extends JpaRepository<Order, UUID>, RefreshOper
                 com.secondlife.secondlife.enums.EscrowStatus.FROZEN))
     """)
     boolean hasUnfinishedSellerOrder(@Param("sellerId") UUID sellerId);
+
+    long countByBuyerIdAndStatusAndPaymentMethod(UUID buyerId, OrderStatus status, OrderPaymentMethod paymentMethod);
+
+    long countByBuyerIdAndCreatedAtAfter(UUID buyerId, Instant since);
+
+    @Query("""
+        select o from Order o join fetch o.post p
+        where o.status = com.secondlife.secondlife.enums.OrderStatus.COMPLETED
+          and o.createdAt >= :since
+          and o.finalPrice is not null and o.finalPrice > 0
+          and p.itemId = :itemId
+        order by o.createdAt desc
+    """)
+    List<Order> findCompletedComparablesByItem(
+            @Param("itemId") UUID itemId,
+            @Param("since") Instant since,
+            Pageable pageable);
+
+    @Query("""
+        select o from Order o join fetch o.post p
+        where o.status = com.secondlife.secondlife.enums.OrderStatus.COMPLETED
+          and o.createdAt >= :since
+          and o.finalPrice is not null and o.finalPrice > 0
+          and p.categoryId = :categoryId
+        order by o.createdAt desc
+    """)
+    List<Order> findCompletedComparablesByCategory(
+            @Param("categoryId") UUID categoryId,
+            @Param("since") Instant since,
+            Pageable pageable);
 
     interface AdminOrderStatsProjection {
         long getTotalOrders();

@@ -56,6 +56,39 @@ public class AiPriceEstimate {
     @Column(name = "expected_sell_time", length = 100)
     private String expectedSellTime;
 
+    @Column(name = "confidence_level", length = 30)
+    private String confidenceLevel;
+
+    @Column(name = "confidence_score")
+    private Integer confidenceScore;
+
+    @Column(name = "pricing_regime", length = 40)
+    private String pricingRegime;
+
+    @Column(name = "abstained", nullable = false)
+    private boolean abstained = false;
+
+    @Column(name = "guardrail_applied", nullable = false)
+    private boolean guardrailApplied = false;
+
+    @Column(name = "guardrail_note", columnDefinition = "TEXT")
+    private String guardrailNote;
+
+    @Column(name = "evidence_summary", columnDefinition = "TEXT")
+    private String evidenceSummary;
+
+    @Column(name = "evidence_json", columnDefinition = "TEXT")
+    private String evidenceJson;
+
+    @Column(name = "comparable_count", nullable = false)
+    private int comparableCount = 0;
+
+    @Column(name = "benchmark_count", nullable = false)
+    private int benchmarkCount = 0;
+
+    @Column(name = "web_source_count", nullable = false)
+    private int webSourceCount = 0;
+
     @Column(name = "created_at")
     private Instant createdAt;
 

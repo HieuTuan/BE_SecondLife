@@ -17,6 +17,8 @@ public interface ReportEvidenceService {
 
     void bind(UUID ownerId, UUID reportId, List<String> urls);
 
+    void bindToShipment(UUID ownerId, UUID shipmentId, List<String> urls);
+
     void requireReadable(UUID actorId, boolean reviewer, UUID evidenceId);
 
     ReportEvidenceMetadataResponse metadata(UUID actorId, boolean reviewer, UUID evidenceId);

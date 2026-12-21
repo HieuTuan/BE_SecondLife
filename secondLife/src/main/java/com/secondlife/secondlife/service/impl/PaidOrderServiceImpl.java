@@ -1,24 +1,27 @@
 package com.secondlife.secondlife.service.impl;
 
-import com.secondlife.secondlife.service.PaidOrderService;
 import com.secondlife.secondlife.entity.Order;
 import com.secondlife.secondlife.enums.EscrowStatus;
 import com.secondlife.secondlife.enums.NegotiationStatus;
 import com.secondlife.secondlife.enums.OrderStatus;
+import com.secondlife.secondlife.repository.InspectionOrderRepository;
 import com.secondlife.secondlife.repository.NegotiationRepository;
 import com.secondlife.secondlife.repository.OrderRepository;
 import com.secondlife.secondlife.repository.PostRepository;
 import com.secondlife.secondlife.repository.UserRepository;
+import com.secondlife.secondlife.service.BuyerTrustService;
+import com.secondlife.secondlife.service.ChatService;
 import com.secondlife.secondlife.service.NotificationService;
+import com.secondlife.secondlife.service.PaidOrderService;
 import com.secondlife.secondlife.service.SellerReputationService;
 import com.secondlife.secondlife.service.SystemWalletService;
 import com.secondlife.secondlife.service.WalletService;
-import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import java.util.UUID;
-@Service("paidOrderService") @RequiredArgsConstructor
+@Service("paidOrderService")
 public class PaidOrderServiceImpl implements PaidOrderService {
     private final OrderRepository orderRepository;
     private final PostRepository postRepository;
@@ -28,6 +31,54 @@ public class PaidOrderServiceImpl implements PaidOrderService {
     private final SellerReputationService reputation;
     private final NotificationService notificationService;
     private final UserRepository userRepository;
+    private final InspectionOrderRepository inspectionOrderRepository;
+    private BuyerTrustService buyerTrustService;
+    private ChatService chatService;
+
+    public PaidOrderServiceImpl(
+            OrderRepository orderRepository,
+            PostRepository postRepository,
+            NegotiationRepository negotiationRepository,
+            WalletService walletService,
+            SystemWalletService systemWallet,
+            SellerReputationService reputation,
+            NotificationService notificationService,
+            UserRepository userRepository) {
+        this(orderRepository, postRepository, negotiationRepository, walletService, systemWallet, reputation,
+                notificationService, userRepository, null);
+    }
+
+    @Autowired
+    public PaidOrderServiceImpl(
+            OrderRepository orderRepository,
+            PostRepository postRepository,
+            NegotiationRepository negotiationRepository,
+            WalletService walletService,
+            SystemWalletService systemWallet,
+            SellerReputationService reputation,
+            NotificationService notificationService,
+            UserRepository userRepository,
+            InspectionOrderRepository inspectionOrderRepository) {
+        this.orderRepository = orderRepository;
+        this.postRepository = postRepository;
+        this.negotiationRepository = negotiationRepository;
+        this.walletService = walletService;
+        this.systemWallet = systemWallet;
+        this.reputation = reputation;
+        this.notificationService = notificationService;
+        this.userRepository = userRepository;
+        this.inspectionOrderRepository = inspectionOrderRepository;
+    }
+
+    @Autowired(required = false)
+    public void setBuyerTrustService(BuyerTrustService buyerTrustService) {
+        this.buyerTrustService = buyerTrustService;
+    }
+
+    @Autowired(required = false)
+    public void setChatService(ChatService chatService) {
+        this.chatService = chatService;
+    }
     @Transactional(propagation=Propagation.MANDATORY)
     public void complete(Order order,boolean useWallet) {
         complete(order, useWallet, true);
@@ -48,10 +99,44 @@ public class PaidOrderServiceImpl implements PaidOrderService {
         post.setStatus("SOLD");
         postRepository.save(post);
 
+        // Cancel any unaccepted inspection proposals waiting on this post
+        PendingInspectionProposalCleanup.cancelPendingProposals(
+                inspectionOrderRepository,
+                notificationService,
+                post,
+                null,
+                "Tự động hủy do sản phẩm đã được người mua khác thanh toán mua ngay",
+                "Sản phẩm \"" + post.getTitle() + "\" đã được người mua khác đặt mua trước khi chốt kiểm định.");
+
         // Update negotiation status
+        UUID winningNegotiationId = negotiation != null ? negotiation.getId() : null;
         if (negotiation != null) {
             negotiation.setStatus(NegotiationStatus.COMPLETED);
             negotiationRepository.save(negotiation);
+        }
+
+        // Lazy Locking cleanup: close competing open negotiations & unpaid inspection requests on this sold post
+        String closedMessage = "Sản phẩm \"" + post.getTitle() + "\" đã được người mua khác thanh toán.";
+        CompetingOfferCleanup.closeCompetingNegotiations(
+                negotiationRepository,
+                notificationService,
+                chatService,
+                post,
+                winningNegotiationId,
+                sendNotifications,
+                "Sản phẩm đã được bán",
+                closedMessage,
+                "Thỏa thuận giá đã tự động đóng vì sản phẩm đã được người mua khác thanh toán trước.");
+        CompetingOfferCleanup.cancelCompetingUnpaidInspections(
+                inspectionOrderRepository,
+                notificationService,
+                post,
+                null,
+                sendNotifications,
+                "Yêu cầu kiểm định đã đóng",
+                closedMessage);
+        if (buyerTrustService != null) {
+            buyerTrustService.recordCompletedOrderReward(buyerId, order.getId());
         }
 
         if (sendNotifications && notificationService != null) {

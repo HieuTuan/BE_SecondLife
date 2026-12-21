@@ -2,7 +2,10 @@ package com.secondlife.secondlife.service.impl;
 
 import com.secondlife.secondlife.dto.response.InspectionOrderResponse;
 import com.secondlife.secondlife.entity.InspectionOrder;
+import com.secondlife.secondlife.entity.Negotiation;
 import com.secondlife.secondlife.entity.Post;
+import com.secondlife.secondlife.enums.BuyerAbuseEventType;
+import com.secondlife.secondlife.enums.InspectionScope;
 import com.secondlife.secondlife.enums.InspectionSettlementOutcome;
 import com.secondlife.secondlife.enums.NegotiationStatus;
 import com.secondlife.secondlife.enums.NotificationType;
@@ -12,8 +15,11 @@ import com.secondlife.secondlife.exception.ForbiddenException;
 import com.secondlife.secondlife.exception.NotFoundException;
 import com.secondlife.secondlife.mapper.InspectionOrderMapper;
 import com.secondlife.secondlife.repository.InspectionOrderRepository;
+import com.secondlife.secondlife.repository.NegotiationRepository;
 import com.secondlife.secondlife.repository.PostRepository;
 import com.secondlife.secondlife.repository.UserRepository;
+import com.secondlife.secondlife.service.BuyerTrustService;
+import com.secondlife.secondlife.service.ChatService;
 import com.secondlife.secondlife.service.InspectionEscrowService;
 import com.secondlife.secondlife.service.InspectionFeeSettlementService;
 import com.secondlife.secondlife.service.NotificationService;
@@ -21,11 +27,13 @@ import com.secondlife.secondlife.service.SystemWalletService;
 import com.secondlife.secondlife.service.WalletService;
 
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.UUID;
 
@@ -41,6 +49,24 @@ public class InspectionEscrowServiceImpl implements InspectionEscrowService {
     private final NotificationService notificationService;
     private final UserRepository userRepository;
     private final InspectionFeeSettlementService feeSettlementService;
+    private BuyerTrustService buyerTrustService;
+    private NegotiationRepository negotiationRepository;
+    private ChatService chatService;
+
+    @Autowired(required = false)
+    public void setBuyerTrustService(BuyerTrustService buyerTrustService) {
+        this.buyerTrustService = buyerTrustService;
+    }
+
+    @Autowired(required = false)
+    public void setNegotiationRepository(NegotiationRepository negotiationRepository) {
+        this.negotiationRepository = negotiationRepository;
+    }
+
+    @Autowired(required = false)
+    public void setChatService(ChatService chatService) {
+        this.chatService = chatService;
+    }
 
     public InspectionEscrowServiceImpl(InspectionOrderRepository inspectionOrderRepository,
                                        WalletService walletService,
@@ -100,6 +126,21 @@ public class InspectionEscrowServiceImpl implements InspectionEscrowService {
             throw new ConflictException("Cần xác nhận mã báo giá kiểm định trước khi thanh toán");
         }
 
+        // Lazy Locking + Pessimistic Lock: acquire DB row lock on Post before debiting wallet
+        Post lockedPost = null;
+        boolean isBuyerRequest = order.getInspectionScope() != InspectionScope.PRE_LISTING;
+        if (order.getPost() != null) {
+            lockedPost = postRepository.findByIdForUpdate(order.getPost().getId()).orElse(null);
+            if (isBuyerRequest && lockedPost != null) {
+                boolean alreadyReservedByThisOrder = "RESERVED".equals(lockedPost.getStatus())
+                        && (order.getBuyerPaidAt() != null || order.getSellerPaidAt() != null);
+                if (!"ACTIVE".equals(lockedPost.getStatus()) && !alreadyReservedByThisOrder) {
+                    throw new ConflictException(
+                            "Sản phẩm đã được người mua khác thanh toán hoặc đang giữ chỗ kiểm định.");
+                }
+            }
+        }
+
         if (isBuyer) {
             if (order.getBuyerPaidAt() != null) {
                 throw new ConflictException("Người mua đã thanh toán phí kiểm định rồi");
@@ -134,6 +175,12 @@ public class InspectionEscrowServiceImpl implements InspectionEscrowService {
         if (buyerDone && sellerDone) {
             order.setStatus("CONFIRMED_PENDING_DISPATCH");
             log.info("Inspection order {} fully funded and transitioned to CONFIRMED_PENDING_DISPATCH", order.getId());
+
+            if (isBuyerRequest && lockedPost != null) {
+                lockedPost.setStatus("RESERVED");
+                postRepository.save(lockedPost);
+                freezeLinkedNegotiationAndCancelCompeting(order, lockedPost);
+            }
 
             if (notificationService != null && userRepository != null) {
                 String postTitle = order.getPost() != null && order.getPost().getTitle() != null ? order.getPost().getTitle() : "";
@@ -180,15 +227,49 @@ public class InspectionEscrowServiceImpl implements InspectionEscrowService {
         if (order.getPost() != null) {
             Post post = postRepository.findById(order.getPost().getId()).orElse(null);
             if (post != null && "RESERVED".equals(post.getStatus())) {
-                boolean hasActiveNegotiation = order.getNegotiation() != null
-                        && order.getNegotiation().getStatus() == NegotiationStatus.ACCEPTED
-                        && order.getNegotiation().getExpiredAt() != null
-                        && order.getNegotiation().getExpiredAt().isAfter(Instant.now());
-                if (!hasActiveNegotiation) {
-                    post.setStatus("ACTIVE");
-                    postRepository.save(post);
-                }
+                post.setStatus("ACTIVE");
+                postRepository.save(post);
             }
         }
+
+        if (buyerTrustService != null
+                && order.getInspectionScope() != InspectionScope.PRE_LISTING
+                && order.getBuyer() != null
+                && order.getBuyerPaidAt() == null) {
+            buyerTrustService.recordPaymentTimeoutViolation(
+                    order.getBuyer().getId(),
+                    BuyerAbuseEventType.INSPECTION_FEE_EXPIRED,
+                    "INSPECTION_ORDER",
+                    order.getId(),
+                    "Quá hạn 12 giờ đóng phí kiểm định ký quỹ");
+        }
+    }
+
+    private void freezeLinkedNegotiationAndCancelCompeting(InspectionOrder fundedOrder, Post post) {
+        UUID linkedNegId = fundedOrder.getNegotiation() != null ? fundedOrder.getNegotiation().getId() : null;
+        if (negotiationRepository != null && fundedOrder.getNegotiation() != null
+                && fundedOrder.getNegotiation().getStatus() == NegotiationStatus.ACCEPTED) {
+            Negotiation linked = fundedOrder.getNegotiation();
+            linked.setExpiredAt(Instant.now().plus(7, ChronoUnit.DAYS));
+            negotiationRepository.save(linked);
+        }
+        CompetingOfferCleanup.closeCompetingNegotiations(
+                negotiationRepository,
+                notificationService,
+                chatService,
+                post,
+                linkedNegId,
+                true,
+                "Đề xuất giá đã đóng",
+                "Sản phẩm \"" + post.getTitle() + "\" đã được người mua khác đóng phí kiểm định giữ chỗ.",
+                "Thỏa thuận giá đã tự động đóng vì sản phẩm đã được người mua khác đóng phí kiểm định giữ chỗ.");
+        CompetingOfferCleanup.cancelCompetingUnpaidInspections(
+                inspectionOrderRepository,
+                notificationService,
+                post,
+                fundedOrder.getId(),
+                true,
+                "Yêu cầu kiểm định đã đóng",
+                "Sản phẩm \"" + post.getTitle() + "\" đã được người mua khác đóng phí kiểm định trước.");
     }
 }

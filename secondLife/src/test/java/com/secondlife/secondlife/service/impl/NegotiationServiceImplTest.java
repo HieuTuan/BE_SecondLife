@@ -7,8 +7,10 @@ import com.secondlife.secondlife.entity.Post;
 import com.secondlife.secondlife.entity.User;
 import com.secondlife.secondlife.enums.NegotiationStatus;
 import com.secondlife.secondlife.exception.BadRequestException;
+import com.secondlife.secondlife.exception.ConflictException;
 import com.secondlife.secondlife.mapper.MapperTestSupport;
 import com.secondlife.secondlife.mapper.NegotiationMapper;
+import com.secondlife.secondlife.repository.InspectionOrderRepository;
 import com.secondlife.secondlife.repository.NegotiationRepository;
 import com.secondlife.secondlife.repository.PostRepository;
 import com.secondlife.secondlife.repository.UserRepository;
@@ -230,7 +232,8 @@ class NegotiationServiceImplTest {
 
         assertEquals(NegotiationStatus.ACCEPTED, accepted.status());
         assertEquals("SELLER", accepted.proposedByRole());
-        assertEquals("RESERVED", post.getStatus());
+        // Lazy Locking: ACCEPTED keeps post ACTIVE until actual payment or funded inspection escrow
+        assertEquals("ACTIVE", post.getStatus());
         assertEquals(new BigDecimal("85"), accepted.offeredPrice());
         assertEquals(buyer.getId(), accepted.buyerId());
         assertFalse(accepted.expiredAt().isBefore(before));
@@ -479,6 +482,35 @@ class NegotiationServiceImplTest {
                 buyer.getId(), new NegotiationRequestDTO(post.getId(), new BigDecimal("14000"))));
         assertThrows(BadRequestException.class, () -> service.createSellerCounterOffer(
                 seller.getId(), new SellerCounterOfferRequestDTO(post.getId(), buyer.getId(), new BigDecimal("13000"))));
+    }
+
+    @Test
+    void blocksBuyerAndSellerOffersWhenBuyerHasOpenInspectionOnPost() {
+        var negotiations = mock(NegotiationRepository.class);
+        var posts = mock(PostRepository.class);
+        var users = mock(UserRepository.class);
+        var chatService = mock(ChatService.class);
+        var inspectionOrders = mock(InspectionOrderRepository.class);
+
+        User seller = user();
+        User buyer = user();
+        Post post = post(seller);
+
+        when(posts.findByIdForUpdate(post.getId())).thenReturn(Optional.of(post));
+        when(users.findById(buyer.getId())).thenReturn(Optional.of(buyer));
+        when(negotiations.findByPostIdAndBuyerIdAndStatusIn(eq(post.getId()), eq(buyer.getId()), any()))
+                .thenReturn(List.of());
+        when(inspectionOrders.existsOpenInspectionByPostAndBuyer(post.getId(), buyer.getId()))
+                .thenReturn(true);
+
+        var service = new NegotiationServiceImpl(
+                negotiations, posts, users, chatService, 3, 24L, 24L, MapperTestSupport.mapper(NegotiationMapper.class));
+        service.setInspectionOrderRepository(inspectionOrders);
+
+        assertThrows(ConflictException.class, () -> service.createNegotiation(
+                buyer.getId(), new NegotiationRequestDTO(post.getId(), new BigDecimal("80000"))));
+        assertThrows(ConflictException.class, () -> service.createSellerCounterOffer(
+                seller.getId(), new SellerCounterOfferRequestDTO(post.getId(), buyer.getId(), new BigDecimal("90000"))));
     }
 
     private static User user() {

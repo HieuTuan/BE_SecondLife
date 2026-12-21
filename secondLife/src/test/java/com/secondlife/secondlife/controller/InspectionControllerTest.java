@@ -2,9 +2,11 @@ package com.secondlife.secondlife.controller;
 
 import com.secondlife.secondlife.dto.request.InspectionQuoteRequest;
 import com.secondlife.secondlife.dto.response.InspectionOrderResponse;
+import com.secondlife.secondlife.dto.response.InspectionProposalContextResponse;
 import com.secondlife.secondlife.dto.response.InspectionQuoteResponse;
 import com.secondlife.secondlife.enums.InspectionOrderStatus;
 import com.secondlife.secondlife.exception.GlobalExceptionHandler;
+import com.secondlife.secondlife.exception.UnauthorizedException;
 import com.secondlife.secondlife.security.CurrentUserProvider;
 import com.secondlife.secondlife.service.InspectionEscrowService;
 import com.secondlife.secondlife.service.InspectionPricingService;
@@ -220,5 +222,42 @@ class InspectionControllerTest {
                 .andExpect(jsonPath("$.status").value("CANCELLED"))
                 .andExpect(jsonPath("$.initialDepositPaid").value(100000))
                 .andExpect(jsonPath("$.finalPaymentRequired").value(true));
+    }
+
+    @Test
+    @DisplayName("GET /api/v1/inspection/posts/{postId}/proposal-context: Trả về ngữ cảnh đề xuất cạnh tranh")
+    void testGetProposalContextAuthenticated() throws Exception {
+        UUID postId = UUID.randomUUID();
+        UUID buyerId = UUID.randomUUID();
+        InspectionProposalContextResponse response = InspectionProposalContextResponse.builder()
+                .postId(postId)
+                .otherPendingProposalsCount(1)
+                .buyerAlreadyProposedOnPost(false)
+                .inspectionSupported(true)
+                .itemName("Tủ lạnh")
+                .build();
+
+        when(currentUserProvider.resolveUserId(any())).thenReturn(buyerId);
+        when(inspectionService.getProposalContext(postId, buyerId)).thenReturn(response);
+
+        mockMvc.perform(get("/api/v1/inspection/posts/" + postId + "/proposal-context"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.data.postId").value(postId.toString()))
+                .andExpect(jsonPath("$.data.otherPendingProposalsCount").value(1))
+                .andExpect(jsonPath("$.data.buyerAlreadyProposedOnPost").value(false))
+                .andExpect(jsonPath("$.data.inspectionSupported").value(true))
+                .andExpect(jsonPath("$.data.itemName").value("Tủ lạnh"));
+    }
+
+    @Test
+    @DisplayName("GET /api/v1/inspection/posts/{postId}/proposal-context: Trả về 401 khi chưa đăng nhập")
+    void testGetProposalContextUnauthenticated() throws Exception {
+        UUID postId = UUID.randomUUID();
+        when(currentUserProvider.resolveUserId(any()))
+                .thenThrow(new UnauthorizedException("Authentication is required"));
+
+        mockMvc.perform(get("/api/v1/inspection/posts/" + postId + "/proposal-context"))
+                .andExpect(status().isUnauthorized());
     }
 }

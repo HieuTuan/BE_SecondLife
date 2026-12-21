@@ -1,8 +1,11 @@
 package com.secondlife.secondlife.entity;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.secondlife.secondlife.enums.ValuationPricingRegime;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
 import jakarta.persistence.FetchType;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
@@ -14,6 +17,7 @@ import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
 
+import java.math.BigDecimal;
 import java.util.UUID;
 
 @Entity
@@ -50,4 +54,17 @@ public class Item {
 
     @Column(name = "variant_code", length = 60)
     private String variantCode;
+
+    @Column(name = "inspection_supported", nullable = false)
+    private boolean inspectionSupported = true;
+
+    @Column(name = "mandatory_high_value_inspection", nullable = false)
+    private boolean mandatoryHighValueInspection = false;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "pricing_regime", nullable = false, length = 40)
+    private ValuationPricingRegime pricingRegime = ValuationPricingRegime.STANDARD_DEPRECIATION;
+
+    @Column(name = "annual_depreciation_rate", precision = 5, scale = 4)
+    private BigDecimal annualDepreciationRate;
 }

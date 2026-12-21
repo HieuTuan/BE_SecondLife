@@ -177,12 +177,15 @@ class ReportSubmissionIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.description").value("Original buyer report"))
                 .andExpect(jsonPath("$.data.buyerEvidenceUrls[0]").value(originalEvidence))
+                .andExpect(jsonPath("$.data.buyerSupplements[0].description").value("Later supplemental evidence"))
+                .andExpect(jsonPath("$.data.buyerSupplements[0].evidenceUrls[0]").value(supplementaryEvidence))
                 .andExpect(jsonPath("$.data.reporterId").doesNotExist());
         mvc.perform(get("/api/v1/reports/seller/" + reportId).header("Authorization", bearer(anotherSeller)))
                 .andExpect(status().isNotFound());
         mvc.perform(get(originalEvidence + "/metadata").header("Authorization", bearer(seller))).andExpect(status().isOk());
         mvc.perform(get(originalEvidence + "/metadata").header("Authorization", bearer(anotherSeller))).andExpect(status().isForbidden());
-        mvc.perform(get(supplementaryEvidence + "/metadata").header("Authorization", bearer(seller))).andExpect(status().isForbidden());
+        mvc.perform(get(supplementaryEvidence + "/metadata").header("Authorization", bearer(seller))).andExpect(status().isOk());
+        mvc.perform(get(supplementaryEvidence + "/metadata").header("Authorization", bearer(anotherSeller))).andExpect(status().isForbidden());
     }
 
     @Test

@@ -58,6 +58,10 @@ public class InspectionConfigurationServiceImpl implements InspectionConfigurati
         if (!item.isSelectable()) {
             throw new ConflictException("Loại sản phẩm đã được tách; người bán cần chọn loại cụ thể trước khi kiểm định");
         }
+        if (!item.isInspectionSupported()) {
+            throw new ConflictException("Loại sản phẩm \"" + item.getName()
+                    + "\" không áp dụng kiểm định kỹ thuật; giao dịch được bảo vệ trực tiếp qua Escrow.");
+        }
         if (post.getCategoryId() == null || !post.getCategoryId().equals(item.getCategory().getId())) {
             throw new BadRequestException("Loại sản phẩm không thuộc danh mục của bài đăng");
         }

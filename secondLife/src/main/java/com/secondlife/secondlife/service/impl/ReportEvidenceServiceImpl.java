@@ -59,11 +59,19 @@ public class ReportEvidenceServiceImpl implements ReportEvidenceService {
             if(updated!=1) throw new ConflictException("Evidence was already attached to another report; upload it again for the new report");
         }
     }
+    @Transactional(propagation=Propagation.MANDATORY)
+    public void bindToShipment(UUID ownerId,UUID shipmentId,List<String> urls) {
+        for(String url:urls) {
+            int updated=evidence.attachToShipment(id(url),ownerId,shipmentId);
+            if(updated!=1) throw new ConflictException("Tệp bằng chứng đóng gói đã được gắn cho vận đơn khác; vui lòng tải lên tệp mới.");
+        }
+    }
     @Transactional(readOnly=true)
     public void requireReadable(UUID actorId,boolean reviewer,UUID evidenceId) {
         var upload=evidence.findUploadById(evidenceId).orElseThrow(() -> new NotFoundException("Report evidence not found"));
         if (actorId.equals(upload.ownerId()) || (reviewer && upload.reportId() != null)) return;
         if (upload.reportId() != null && evidence.isInitialBuyerEvidenceForSeller(evidenceId, actorId)) return;
+        if (evidence.isReadableShipmentEvidence(evidenceId, actorId, reviewer)) return;
         throw new ForbiddenException("You cannot read this report evidence");
     }
     @Transactional(readOnly=true)

@@ -129,6 +129,7 @@ public class PolicyConsentEnforcementFilter extends OncePerRequestFilter {
         return matchesPrefix(uri, "/api/auth")
                 || matchesPrefix(uri, "/api/v1/policies")
                 || uri.equals("/api/v1/health")
+                || uri.equals("/health")
                 || matchesPrefix(uri, "/ws")
                 || matchesPrefix(uri, "/api/v1/webhooks")
                 || matchesPrefix(uri, "/api/v1/payment-callbacks")

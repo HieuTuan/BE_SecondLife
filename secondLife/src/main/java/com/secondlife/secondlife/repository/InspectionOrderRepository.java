@@ -127,8 +127,39 @@ public interface InspectionOrderRepository extends JpaRepository<InspectionOrder
 
     Optional<InspectionOrder> findByPostIdAndStatus(UUID postId, String status);
 
-    @Query("SELECT o FROM InspectionOrder o WHERE o.post.id = :postId AND o.status NOT IN ('CANCELLED', 'FAILED', 'PAYMENT_EXPIRED', 'COMPLETED') ORDER BY o.createdAt DESC")
+    @Query("SELECT o FROM InspectionOrder o WHERE o.post.id = :postId AND o.status NOT IN ('CANCELLED', 'FAILED', 'PAYMENT_EXPIRED', 'COMPLETED', 'WAITING_SELLER_APPROVAL', 'WAITING_BUYER_APPROVAL', 'WAITING_FEE_PAYMENT') ORDER BY o.createdAt DESC")
     Optional<InspectionOrder> findActiveByPostId(@Param("postId") UUID postId);
+
+    @Query("""
+            SELECT COUNT(o) > 0 FROM InspectionOrder o
+            WHERE o.post.id = :postId
+              AND o.buyer.id = :buyerId
+              AND o.status IN ('WAITING_SELLER_APPROVAL', 'WAITING_BUYER_APPROVAL', 'WAITING_FEE_PAYMENT')
+            """)
+    boolean existsPendingProposalByPostAndBuyer(@Param("postId") UUID postId, @Param("buyerId") UUID buyerId);
+
+    @Query("""
+            SELECT COUNT(o) > 0 FROM InspectionOrder o
+            WHERE o.post.id = :postId
+              AND o.buyer.id = :buyerId
+              AND o.status NOT IN ('CANCELLED', 'FAILED', 'PAYMENT_EXPIRED', 'COMPLETED', 'REJECTED')
+            """)
+    boolean existsOpenInspectionByPostAndBuyer(@Param("postId") UUID postId, @Param("buyerId") UUID buyerId);
+
+    @Query("""
+            SELECT COUNT(o) FROM InspectionOrder o
+            WHERE o.post.id = :postId
+              AND o.status IN ('WAITING_SELLER_APPROVAL', 'WAITING_BUYER_APPROVAL', 'WAITING_FEE_PAYMENT')
+              AND (:excludeBuyerId IS NULL OR o.buyer.id <> :excludeBuyerId)
+            """)
+    long countOtherPendingProposalsByPost(@Param("postId") UUID postId, @Param("excludeBuyerId") UUID excludeBuyerId);
+
+    @Query("""
+            SELECT o FROM InspectionOrder o
+            WHERE o.post.id = :postId
+              AND o.status IN ('WAITING_SELLER_APPROVAL', 'WAITING_BUYER_APPROVAL', 'WAITING_FEE_PAYMENT')
+            """)
+    List<InspectionOrder> findPendingProposalsByPostId(@Param("postId") UUID postId);
 
     @Query("""
             select count(o) > 0 from InspectionOrder o
@@ -215,4 +246,23 @@ public interface InspectionOrderRepository extends JpaRepository<InspectionOrder
            "AND o.videoRetentionUntil IS NOT NULL AND o.videoRetentionUntil <= :now " +
            "AND (o.videoProofUrl IS NOT NULL OR o.unboxingVideoUrl IS NOT NULL)")
     List<InspectionOrder> findDueForVideoCleanup(@Param("now") Instant now);
+
+    @EntityGraph(attributePaths = {"post", "order", "buyer.profile", "seller.profile", "inspector.profile", "inspectionCenter.profile"})
+    @Query("""
+            SELECT o FROM InspectionOrder o
+            WHERE (:status IS NULL OR o.status = :status)
+              AND o.createdAt >= :from
+              AND o.createdAt < :to
+            ORDER BY o.createdAt DESC
+            """)
+    Page<InspectionOrder> findForExport(@Param("status") String status,
+                                        @Param("from") Instant from,
+                                        @Param("to") Instant to,
+                                        Pageable pageable);
+
+    long countByBuyerIdAndStatusIn(UUID buyerId, Collection<String> statuses);
+
+    long countByBuyerIdAndCreatedAtAfter(UUID buyerId, Instant since);
+
+    List<InspectionOrder> findByPostIdAndStatusIn(UUID postId, Collection<String> statuses);
 }

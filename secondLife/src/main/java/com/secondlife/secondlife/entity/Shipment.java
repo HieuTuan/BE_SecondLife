@@ -1,6 +1,8 @@
 package com.secondlife.secondlife.entity;
 
 import com.secondlife.secondlife.event.ResourceChanged;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.FetchType;
@@ -91,6 +93,9 @@ public class Shipment {
     private BigDecimal cashReimbursedAmount;
     @Column(columnDefinition = "TEXT")
     private String reason;
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "packing_evidence_urls", nullable = false, columnDefinition = "jsonb")
+    private String packingEvidenceUrls = "[]";
     private UUID requestedBy;
     @Column(precision = 18, scale = 2)
     private BigDecimal quotedFee;

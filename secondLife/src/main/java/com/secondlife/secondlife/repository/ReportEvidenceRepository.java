@@ -27,16 +27,40 @@ public interface ReportEvidenceRepository extends JpaRepository<ReportEvidenceUp
     @Query(value = "UPDATE report_evidence_uploads SET report_id=:reportId WHERE id=:evidenceId AND owner_id=:ownerId AND report_id IS NULL", nativeQuery = true)
     int attachToReport(@Param("evidenceId") UUID evidenceId, @Param("ownerId") UUID ownerId, @Param("reportId") UUID reportId);
 
+    @Modifying
+    @Query(value = """
+            UPDATE report_evidence_uploads
+            SET shipment_id = :shipmentId
+            WHERE id = :evidenceId
+              AND owner_id = :ownerId
+              AND report_id IS NULL
+              AND (shipment_id IS NULL OR shipment_id = :shipmentId)
+            """, nativeQuery = true)
+    int attachToShipment(@Param("evidenceId") UUID evidenceId, @Param("ownerId") UUID ownerId, @Param("shipmentId") UUID shipmentId);
+
+    @Query(value = """
+            SELECT EXISTS (
+                SELECT 1
+                FROM report_evidence_uploads u
+                JOIN shipments s ON s.id = u.shipment_id
+                LEFT JOIN inspection_orders io ON io.id = s.inspection_order_id
+                WHERE u.id = :evidenceId
+                  AND (
+                      :reviewer = TRUE
+                      OR s.seller_id = :actorId
+                      OR s.buyer_id = :actorId
+                      OR io.inspection_center_id = :actorId
+                  )
+            )
+            """, nativeQuery = true)
+    boolean isReadableShipmentEvidence(@Param("evidenceId") UUID evidenceId, @Param("actorId") UUID actorId, @Param("reviewer") boolean reviewer);
+
     @Query(value = """
             SELECT EXISTS (
                 SELECT 1
                 FROM report_evidence_uploads u
                 JOIN user_reports r ON r.id = u.report_id AND r.reporter_id = u.owner_id
                 WHERE u.id = :evidenceId AND r.seller_id = :sellerId AND r.order_id IS NOT NULL
-                  AND EXISTS (
-                      SELECT 1 FROM jsonb_array_elements_text(r.evidence_urls) AS entry(url)
-                      WHERE LOWER(entry.url) = '/api/v1/reports/evidence/' || CAST(u.id AS TEXT)
-                  )
             )
             """, nativeQuery = true)
     boolean isInitialBuyerEvidenceForSeller(@Param("evidenceId") UUID evidenceId, @Param("sellerId") UUID sellerId);
