@@ -821,6 +821,8 @@ public class PostServiceImpl implements PostService {
             if (Long.class != query.getResultType()) {
                 Fetch<Object, Object> userFetch = root.fetch("user", JoinType.LEFT);
                 userFetch.fetch("profile", JoinType.LEFT);
+                root.fetch("category", JoinType.LEFT);
+                root.fetch("item", JoinType.LEFT);
             }
             return cb.conjunction();
         };
@@ -851,6 +853,8 @@ public class PostServiceImpl implements PostService {
             if (Long.class != query.getResultType()) {
                 Fetch<Object, Object> userFetch = root.fetch("user", JoinType.LEFT);
                 userFetch.fetch("profile", JoinType.LEFT);
+                root.fetch("category", JoinType.LEFT);
+                root.fetch("item", JoinType.LEFT);
             }
             return cb.equal(root.get("status"), "ACTIVE");
         };
@@ -945,6 +949,7 @@ public class PostServiceImpl implements PostService {
             throw new ConflictException("Bài đăng đã có loại sản phẩm cụ thể; API này chỉ dùng cho Item cũ đã được tách");
         }
         post.setItemId(item.getId());
+        post.setItem(item);
         return postMapper.toResponse(postRepository.saveAndFlush(post));
     }
 
@@ -961,6 +966,8 @@ public class PostServiceImpl implements PostService {
             if (Long.class != query.getResultType()) {
                 Fetch<Object, Object> userFetch = root.fetch("user", JoinType.LEFT);
                 userFetch.fetch("profile", JoinType.LEFT);
+                root.fetch("category", JoinType.LEFT);
+                root.fetch("item", JoinType.LEFT);
             }
             return cb.equal(root.get("user").get("id"), userId);
         };

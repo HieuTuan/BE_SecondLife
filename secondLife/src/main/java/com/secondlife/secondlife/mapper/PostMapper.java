@@ -40,6 +40,8 @@ public class PostMapper {
     @Mapper(config = MapStructConfiguration.class)
     public interface Delegate {
         @Mapping(target = "postId", source = "post.id")
+        @Mapping(target = "categoryName", source = "post.category.name")
+        @Mapping(target = "itemName", source = "post.item.name")
         @Mapping(target = "sellerId", source = "post.user.id")
         @Mapping(target = "sellerName", source = "post.user.profile.fullName")
         @Mapping(target = "sellerAvatar", source = "post.user.profile.avatarUrl")
@@ -53,6 +55,8 @@ public class PostMapper {
                                                         String tamperSealId, String conditionGrade,
                                                         String inspectionMethod, Instant inspectedAt);
 
+        @Mapping(target = "categoryName", source = "category.name")
+        @Mapping(target = "itemName", source = "item.name")
         @Mapping(target = "user", expression = "java(toSellerSummary(post.getUser(), post.getSellerPickupAddress()))")
         @Mapping(target = "sellerActions", ignore = true)
         PostDto toResponse(Post post);

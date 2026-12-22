@@ -13,6 +13,8 @@ public record PostDto(
     UUID id,
     UUID categoryId,
     UUID itemId,
+    String categoryName,
+    String itemName,
     String title,
     String brand,
     String description,

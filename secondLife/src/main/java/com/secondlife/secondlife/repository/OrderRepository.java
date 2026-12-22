@@ -59,10 +59,14 @@ public interface OrderRepository extends JpaRepository<Order, UUID>, RefreshOper
                 where i.order_id is null and (i.buyer_id = :actor or i.seller_id = :actor)
             ), scoped as (
                 select c.*, p.title, p.image_url, p.category_id, p.item_id, p.item_condition,
+                    cat.name as category_name,
+                    itm.name as item_name,
                     coalesce(nullif(b.full_name, ''), bu.email) as buyer_name,
                     coalesce(nullif(s.full_name, ''), su.email) as seller_name
                 from candidates c
                 join posts p on p.id = c.post_id
+                left join categories cat on cat.id = p.category_id
+                left join items itm on itm.id = p.item_id
                 left join users bu on bu.id = c.buyer_id
                 left join users su on su.id = c.seller_id
                 left join user_profiles b on b.user_id = c.buyer_id
@@ -107,10 +111,12 @@ public interface OrderRepository extends JpaRepository<Order, UUID>, RefreshOper
             )
             select id, inspection_id as "inspectionId", buyer_name as "buyerName", seller_name as "sellerName",
                    image_url as "postImageUrl", category_id as "categoryId", item_id as "itemId",
+                   category_name as "categoryName", item_name as "itemName",
                    item_condition as "itemCondition", false as detail, created_at
             from page_rows
             union all
-            select id, inspection_id, buyer_name, seller_name, image_url, category_id, item_id, item_condition,
+            select id, inspection_id, buyer_name, seller_name, image_url, category_id, item_id,
+                   category_name, item_name, item_condition,
                    true, created_at
             from detail_row
             order by detail, created_at desc, id desc
@@ -149,6 +155,8 @@ public interface OrderRepository extends JpaRepository<Order, UUID>, RefreshOper
         String getPostImageUrl();
         UUID getCategoryId();
         UUID getItemId();
+        String getCategoryName();
+        String getItemName();
         String getItemCondition();
         boolean isDetail();
     }

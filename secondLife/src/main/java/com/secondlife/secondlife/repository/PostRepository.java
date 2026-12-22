@@ -67,12 +67,12 @@ public interface PostRepository extends JpaRepository<Post, UUID>, JpaSpecificat
         return exists(withIds(List.of(postId)).and(awaitingHubReturn()));
     }
 
-    @EntityGraph(attributePaths = "images")
+    @EntityGraph(attributePaths = {"images", "category", "item"})
     Optional<Post> findByIdAndStatus(UUID id, String status);
     @Override
-    @EntityGraph(attributePaths = {"images", "user", "user.profile"})
+    @EntityGraph(attributePaths = {"images", "user", "user.profile", "category", "item"})
     Optional<Post> findById(UUID id);
-    @EntityGraph(attributePaths = "images")
+    @EntityGraph(attributePaths = {"images", "category", "item"})
     @Query("select p from Post p where p.id in :ids")
     List<Post> findAllWithImagesByIdIn(@Param("ids") Collection<UUID> ids);
     @Query("""
@@ -105,7 +105,7 @@ public interface PostRepository extends JpaRepository<Post, UUID>, JpaSpecificat
     Optional<Post> findByIdForUpdate(@Param("id") UUID id);
 
     List<Post> findByUser_IdAndIdNotAndStatusIn(UUID userId, UUID id, Collection<String> statuses);
-    @EntityGraph(attributePaths = {"images", "user"})
+    @EntityGraph(attributePaths = {"images", "user", "category", "item"})
     List<Post> findByIdNotAndStatusIn(UUID id, Collection<String> statuses);
     Page<Post> findByStatus(String status, Pageable pageable);
     @Query("select p.user.id from Post p where p.id = :id")

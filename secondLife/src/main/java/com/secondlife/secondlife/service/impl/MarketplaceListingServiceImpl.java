@@ -62,6 +62,8 @@ public class MarketplaceListingServiceImpl implements MarketplaceListingService 
         Specification<Post> filter = (root, query, cb) -> {
             if (Long.class != query.getResultType() && long.class != query.getResultType()) {
                 root.fetch("user", JoinType.LEFT).fetch("profile", JoinType.LEFT);
+                root.fetch("category", JoinType.LEFT);
+                root.fetch("item", JoinType.LEFT);
             }
             return cb.equal(root.get("status"), "ACTIVE");
         };

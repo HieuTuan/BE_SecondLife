@@ -12,6 +12,8 @@ public record OrderFeedItemResponse(
         String postImageUrl,
         UUID categoryId,
         UUID itemId,
+        String categoryName,
+        String itemName,
         String itemCondition,
         @JsonInclude(JsonInclude.Include.NON_NULL) SellerCommissionPreviewResponse sellerCommissionPreview,
         @JsonInclude(JsonInclude.Include.NON_NULL) OrderReturnResponse orderReturn,

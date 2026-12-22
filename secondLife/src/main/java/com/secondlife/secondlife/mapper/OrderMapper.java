@@ -82,6 +82,8 @@ public class OrderMapper {
         @Mapping(target = "postImageUrl", source = "row.postImageUrl")
         @Mapping(target = "categoryId", source = "row.categoryId")
         @Mapping(target = "itemId", source = "row.itemId")
+        @Mapping(target = "categoryName", source = "row.categoryName")
+        @Mapping(target = "itemName", source = "row.itemName")
         @Mapping(target = "itemCondition", source = "row.itemCondition")
         @Mapping(target = "sellerCommissionPreview", source = "sellerCommissionPreview")
         @Mapping(target = "orderReturn", source = "orderReturn")
