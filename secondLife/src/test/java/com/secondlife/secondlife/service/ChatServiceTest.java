@@ -228,7 +228,7 @@ class ChatServiceTest {
         when(current.getStatus()).thenReturn(NegotiationStatus.COMPLETED);
         when(negotiations.findChatOfferStates(Set.of(negotiationId))).thenReturn(List.of(current));
         when(chatRoomRepository.findById(room.getId())).thenReturn(Optional.of(room));
-        when(chatMessageRepository.findByChatRoomIdOrderBySentAtAsc(room.getId())).thenReturn(List.of(message));
+        when(chatMessageRepository.findVisibleByChatRoomIdOrderBySentAtAsc(eq(room.getId()), any())).thenReturn(List.of(message));
         when(chatRoomRepository.findUserChatRooms(room.getSeller().getId())).thenReturn(List.of(room));
         when(chatMessageRepository.findLatestByRoomIds(List.of(room.getId()))).thenReturn(List.of(message));
 
@@ -255,7 +255,7 @@ class ChatServiceTest {
         when(other.getBuyerId()).thenReturn(UUID.randomUUID());
         when(negotiations.findChatOfferStates(Set.of(negotiationId))).thenReturn(List.of(other));
         when(chatRoomRepository.findById(room.getId())).thenReturn(Optional.of(room));
-        when(chatMessageRepository.findByChatRoomIdOrderBySentAtAsc(room.getId())).thenReturn(List.of(message));
+        when(chatMessageRepository.findVisibleByChatRoomIdOrderBySentAtAsc(room.getId(), room.getBuyer().getId())).thenReturn(List.of(message));
 
         assertEquals(message.getMessageContent(),
                 chatService.getMessages(room.getId(), room.getBuyer().getId()).getFirst().messageContent());
@@ -279,7 +279,7 @@ class ChatServiceTest {
 
         when(negotiations.findChatOfferStates(Set.of(negotiationId))).thenReturn(List.of(current));
         when(chatRoomRepository.findById(room.getId())).thenReturn(Optional.of(room));
-        when(chatMessageRepository.findByChatRoomIdOrderBySentAtAsc(room.getId())).thenReturn(List.of(message));
+        when(chatMessageRepository.findVisibleByChatRoomIdOrderBySentAtAsc(room.getId(), room.getBuyer().getId())).thenReturn(List.of(message));
 
         var result = chatService.getMessages(room.getId(), room.getBuyer().getId()).getFirst();
         assertTrue(result.messageContent().contains("\"status\":\"PENDING\""));

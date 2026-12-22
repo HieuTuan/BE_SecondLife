@@ -7,6 +7,7 @@ import com.secondlife.secondlife.entity.ChatMessage;
 import com.secondlife.secondlife.entity.ChatRoom;
 import com.secondlife.secondlife.entity.Post;
 import com.secondlife.secondlife.entity.User;
+import com.secondlife.secondlife.enums.ChatMessageDeliveryStatus;
 import com.secondlife.secondlife.exception.ForbiddenException;
 import com.secondlife.secondlife.exception.NotFoundException;
 import com.secondlife.secondlife.mapper.ChatMapper;
@@ -15,10 +16,10 @@ import com.secondlife.secondlife.repository.ChatRoomRepository;
 import com.secondlife.secondlife.repository.NegotiationRepository;
 import com.secondlife.secondlife.repository.PostRepository;
 import com.secondlife.secondlife.repository.UserRepository;
+import com.secondlife.secondlife.service.ChatSafetyModerationService;
 import com.secondlife.secondlife.service.ChatService;
 
-import lombok.RequiredArgsConstructor;
-
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -38,7 +39,6 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 
 @Service("chatService")
-@RequiredArgsConstructor
 public class ChatServiceImpl implements ChatService {
 
     private static final String SYSTEM_PREFIX = "SYSTEM:";
@@ -51,6 +51,42 @@ public class ChatServiceImpl implements ChatService {
     private final ChatMapper chatMapper;
     private final NegotiationRepository negotiations;
     private final ObjectMapper objectMapper;
+    private final ChatSafetyModerationService chatSafetyModerationService;
+
+    public ChatServiceImpl(
+            ChatRoomRepository chatRoomRepository,
+            ChatMessageRepository chatMessageRepository,
+            PostRepository postRepository,
+            UserRepository userRepository,
+            SimpMessagingTemplate messagingTemplate,
+            ChatMapper chatMapper,
+            NegotiationRepository negotiations,
+            ObjectMapper objectMapper) {
+        this(chatRoomRepository, chatMessageRepository, postRepository, userRepository,
+                messagingTemplate, chatMapper, negotiations, objectMapper, null);
+    }
+
+    @Autowired
+    public ChatServiceImpl(
+            ChatRoomRepository chatRoomRepository,
+            ChatMessageRepository chatMessageRepository,
+            PostRepository postRepository,
+            UserRepository userRepository,
+            SimpMessagingTemplate messagingTemplate,
+            ChatMapper chatMapper,
+            NegotiationRepository negotiations,
+            ObjectMapper objectMapper,
+            @Autowired(required = false) ChatSafetyModerationService chatSafetyModerationService) {
+        this.chatRoomRepository = chatRoomRepository;
+        this.chatMessageRepository = chatMessageRepository;
+        this.postRepository = postRepository;
+        this.userRepository = userRepository;
+        this.messagingTemplate = messagingTemplate;
+        this.chatMapper = chatMapper;
+        this.negotiations = negotiations;
+        this.objectMapper = objectMapper;
+        this.chatSafetyModerationService = chatSafetyModerationService;
+    }
 
     @Transactional(readOnly = true)
     public ChatRoomDto getRoom(UUID postId, UUID buyerId) {
@@ -123,13 +159,22 @@ public class ChatServiceImpl implements ChatService {
             throw new ForbiddenException("Not authorized to view this room");
         }
 
-        var messages = chatMessageRepository.findByChatRoomIdOrderBySentAtAsc(roomId);
+        var messages = chatMessageRepository.findVisibleByChatRoomIdOrderBySentAtAsc(roomId, userId);
         var currentOffers = currentOfferContents(messages);
         return messages.stream().map(message -> {
             var dto = chatMapper.toMessage(message);
             var current = currentOffers.get(message.getId());
             return current == null ? dto
-                    : new ChatMessageDto(dto.id(), dto.conversationId(), dto.senderId(), current, dto.sentAt());
+                    : new ChatMessageDto(
+                            dto.id(),
+                            dto.conversationId(),
+                            dto.senderId(),
+                            current,
+                            dto.sentAt(),
+                            dto.deliveryStatus(),
+                            dto.safetyWarning(),
+                            dto.safetyWarningCode(),
+                            dto.blockedReason());
         }).toList();
     }
 
@@ -190,11 +235,17 @@ public class ChatServiceImpl implements ChatService {
         User sender = userRepository.findById(senderId)
                 .orElseThrow(() -> new NotFoundException("Sender not found"));
 
+        if (chatSafetyModerationService != null) {
+            UUID postId = room.getPost() != null ? room.getPost().getId() : null;
+            chatSafetyModerationService.validateOutgoingMessage(room.getId(), postId, senderId, request.messageContent());
+        }
+
         Instant sentAt = nextMonotonicSentAt(room.getId());
         ChatMessage message = new ChatMessage();
         message.setChatRoom(room);
         message.setSender(sender);
         message.setMessageContent(request.messageContent());
+        message.setDeliveryStatus(ChatMessageDeliveryStatus.SENT);
         message.setSentAt(sentAt);
         message = chatMessageRepository.save(message);
 
@@ -254,7 +305,8 @@ public class ChatServiceImpl implements ChatService {
 
     private ChatRoomDto toDto(ChatRoom room) {
         String lastMessage = "New Conversation";
-        Optional<ChatMessage> lastMsg = chatMessageRepository.findFirstByChatRoomIdOrderBySentAtDesc(room.getId());
+        Optional<ChatMessage> lastMsg = chatMessageRepository
+                .findFirstByChatRoomIdAndDeliveryStatusOrderBySentAtDesc(room.getId(), ChatMessageDeliveryStatus.SENT);
         if (lastMsg.isPresent()) {
             var message = lastMsg.get();
             lastMessage = currentOfferContents(List.of(message))
