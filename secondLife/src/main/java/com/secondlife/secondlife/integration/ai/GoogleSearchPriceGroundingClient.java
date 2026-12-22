@@ -15,6 +15,7 @@ import org.springframework.stereotype.Component;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.net.URI;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Duration;
@@ -29,34 +30,52 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Pattern;
 
 @Slf4j
 @Component
 public class GoogleSearchPriceGroundingClient {
 
     private static final Duration CIRCUIT_BREAKER_COOLDOWN = Duration.ofMinutes(15);
+    private static final Set<String> BLOCKED_SOCIAL_DOMAINS = Set.of(
+            "facebook.com", "fb.com", "fb.watch", "tiktok.com", "instagram.com",
+            "youtube.com", "youtu.be", "threads.net", "pinterest.com", "x.com", "twitter.com"
+    );
+    private static final Pattern VND_PRICE_SIGNAL_PATTERN = Pattern.compile(
+            "(?iu)(?:\\b\\d{1,3}(?:[.,]\\d{3}){1,2}(?:\\s*(?:₫|đ|vnđ|vnd))?(?![0-9a-zà-ỹ])"
+                    + "|\\b\\d+(?:[.,]\\d+)?\\s*(?:triệu|trieu|tr|nghìn|nghin|ngàn|ngan)(?![a-zà-ỹ])"
+                    + "|\\b(?:\\d{2,4}|\\d+[.,]\\d{1,3})\\s*k(?![a-zà-ỹ])"
+                    + "|\\b\\d{5,9}\\s*(?:₫|đ|vnđ|vnd)(?![a-zà-ỹ]))"
+    );
 
     private final Client googleGenAiClient;
     private final ObjectMapper objectMapper;
     private final String primaryModelName;
     private final String fallbackModelName;
     private final AtomicReference<Instant> circuitOpenUntil = new AtomicReference<>(null);
+    private final AtomicReference<Instant> primaryCooldownUntil = new AtomicReference<>(null);
 
     @Autowired
     public GoogleSearchPriceGroundingClient(
             @Autowired(required = false) Client googleGenAiClient,
             ObjectMapper objectMapper,
-            @Value("${app.ai.valuation.grounding-model:gemini-2.5-flash}") String primaryModelName,
-            @Value("${app.ai.valuation.grounding-fallback-model:gemini-2.5-flash-lite}") String fallbackModelName) {
+            @Value("${app.ai.valuation.grounding-model:gemini-3.5-flash-lite}") String primaryModelName,
+            @Value("${app.ai.valuation.grounding-fallback-model:gemini-3.1-flash-lite}") String fallbackModelName) {
         this.googleGenAiClient = googleGenAiClient;
         this.objectMapper = objectMapper;
-        this.primaryModelName = normalizeModelName(primaryModelName, "gemini-2.5-flash");
-        this.fallbackModelName = normalizeModelName(fallbackModelName, "gemini-2.5-flash-lite");
+        this.primaryModelName = normalizeModelName(primaryModelName, "gemini-3.5-flash-lite");
+        this.fallbackModelName = normalizeModelName(fallbackModelName, "gemini-3.1-flash-lite");
     }
 
     public boolean isCircuitOpen() {
         Instant until = circuitOpenUntil.get();
+        return until != null && until.isAfter(Instant.now());
+    }
+
+    public boolean isPrimaryInCooldown() {
+        Instant until = primaryCooldownUntil.get();
         return until != null && until.isAfter(Instant.now());
     }
 
@@ -66,6 +85,7 @@ public class GoogleSearchPriceGroundingClient {
 
     public void resetCircuitBreaker() {
         circuitOpenUntil.set(null);
+        primaryCooldownUntil.set(null);
     }
 
     public Optional<WebGroundingResult> searchMarketPrice(String queryText, int timeoutMs) {
@@ -78,38 +98,74 @@ public class GoogleSearchPriceGroundingClient {
         }
 
         int safeTimeout = Math.max(2000, Math.min(timeoutMs, 30000));
+        boolean hasDistinctFallback = !fallbackModelName.equalsIgnoreCase(primaryModelName);
+
+        if (hasDistinctFallback && isPrimaryInCooldown()) {
+            return invokeSingleModelSafely(fallbackModelName, queryText, safeTimeout, true);
+        }
+
         try {
-            return CompletableFuture.supplyAsync(() -> executeLiveSearchWithFallback(queryText))
-                    .get(safeTimeout, TimeUnit.MILLISECONDS);
-        } catch (Exception ex) {
-            Throwable root = unwrap(ex);
+            return invokeModelWithTimeout(primaryModelName, queryText, safeTimeout);
+        } catch (Exception primaryEx) {
+            Throwable root = unwrap(primaryEx);
             String msg = root.getMessage() == null ? "" : root.getMessage();
-            if (isRateLimitOrQuotaError(msg)) {
+            boolean rateLimited = isRateLimitOrQuotaError(msg);
+            boolean unavailable = isModelUnavailableError(msg);
+            boolean timedOut = root instanceof TimeoutException;
+
+            if (hasDistinctFallback && (rateLimited || unavailable || timedOut)) {
+                if (rateLimited || unavailable) {
+                    primaryCooldownUntil.set(Instant.now().plus(CIRCUIT_BREAKER_COOLDOWN));
+                }
+                log.warn("Google Search Grounding primary model '{}' failed ({}: {}); retrying with backup model '{}' with fresh {}ms timeout",
+                        primaryModelName, root.getClass().getSimpleName(), msg, fallbackModelName, safeTimeout);
+                return invokeSingleModelSafely(fallbackModelName, queryText, safeTimeout, true);
+            }
+
+            if (rateLimited) {
                 log.warn("Google Search Grounding hit rate limit/quota ({}); opening circuit breaker for 15 minutes", msg);
                 tripCircuitBreaker();
             } else {
-                log.warn("Google Search Grounding timed out or failed safely ({}): {}",
-                        root.getClass().getSimpleName(), msg);
+                log.warn("Google Search Grounding model '{}' timed out or failed safely ({}): {}",
+                        primaryModelName, root.getClass().getSimpleName(), msg);
             }
             return Optional.empty();
         }
     }
 
-    private Optional<WebGroundingResult> executeLiveSearchWithFallback(String queryText) {
+    private Optional<WebGroundingResult> invokeSingleModelSafely(
+            String model,
+            String queryText,
+            int safeTimeout,
+            boolean tripGlobalOn429) {
         try {
-            return executeLiveSearch(primaryModelName, queryText);
-        } catch (RuntimeException primaryEx) {
-            Throwable root = unwrap(primaryEx);
+            return invokeModelWithTimeout(model, queryText, safeTimeout);
+        } catch (Exception ex) {
+            Throwable root = unwrap(ex);
             String msg = root.getMessage() == null ? "" : root.getMessage();
-            if (isRateLimitOrQuotaError(msg)) {
-                throw primaryEx;
+            if (tripGlobalOn429 && isRateLimitOrQuotaError(msg)) {
+                log.warn("Google Search Grounding backup model '{}' also hit rate limit/quota ({}); opening circuit breaker for 15 minutes",
+                        model, msg);
+                tripCircuitBreaker();
+            } else {
+                log.warn("Google Search Grounding model '{}' timed out or failed safely ({}): {}",
+                        model, root.getClass().getSimpleName(), msg);
             }
-            if (!fallbackModelName.equalsIgnoreCase(primaryModelName) && isModelUnavailableError(msg)) {
-                log.warn("Google Search Grounding primary model '{}' unavailable ({}); retrying with fallback '{}'",
-                        primaryModelName, msg, fallbackModelName);
-                return executeLiveSearch(fallbackModelName, queryText);
-            }
-            throw primaryEx;
+            return Optional.empty();
+        }
+    }
+
+    private Optional<WebGroundingResult> invokeModelWithTimeout(
+            String model,
+            String queryText,
+            int safeTimeout) throws Exception {
+        CompletableFuture<Optional<WebGroundingResult>> future =
+                CompletableFuture.supplyAsync(() -> executeLiveSearch(model, queryText));
+        try {
+            return future.get(safeTimeout, TimeUnit.MILLISECONDS);
+        } catch (TimeoutException timeoutEx) {
+            future.cancel(true);
+            throw timeoutEx;
         }
     }
 
@@ -173,6 +229,8 @@ public class GoogleSearchPriceGroundingClient {
         if (minPrice == null && maxPrice == null && sources.isEmpty()) {
             return Optional.empty();
         }
+        log.info("Google Search Grounding succeeded with model '{}': min={}, max={}, sources={}",
+                model, minPrice, maxPrice, sources.size());
         return Optional.of(new WebGroundingResult(minPrice, maxPrice, sources));
     }
 
@@ -193,7 +251,10 @@ public class GoogleSearchPriceGroundingClient {
                         chunk.web().ifPresent(web -> {
                             String uri = web.uri().orElse(null);
                             String title = web.title().orElse("Nguồn thị trường web");
-                            if (uri != null && !uri.isBlank() && seenUrls.add(uri) && items.size() < 5) {
+                            if (uri != null && !uri.isBlank()
+                                    && !isBlockedSocialOrOpaqueUrl(uri)
+                                    && seenUrls.add(uri)
+                                    && items.size() < 5) {
                                 items.add(ValuationEvidenceItemResponse.builder()
                                         .sourceTier("WEB_GROUNDING")
                                         .title(title)
@@ -289,6 +350,40 @@ public class GoogleSearchPriceGroundingClient {
             return defaultModel;
         }
         return configured.trim();
+    }
+
+    public static boolean isBlockedSocialOrOpaqueUrl(String url) {
+        if (url == null || url.isBlank()) {
+            return false;
+        }
+        String trimmed = url.trim().toLowerCase(Locale.ROOT);
+        try {
+            String host = URI.create(url.trim()).getHost();
+            if (host == null || host.isBlank()) {
+                return false;
+            }
+            String lowerHost = host.toLowerCase(Locale.ROOT);
+            for (String blocked : BLOCKED_SOCIAL_DOMAINS) {
+                if (lowerHost.equals(blocked) || lowerHost.endsWith("." + blocked)) {
+                    return true;
+                }
+            }
+            return false;
+        } catch (Exception ignored) {
+            for (String blocked : BLOCKED_SOCIAL_DOMAINS) {
+                if (trimmed.contains(blocked)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+
+    public static boolean containsVndPriceSignal(String text) {
+        if (text == null || text.isBlank()) {
+            return false;
+        }
+        return VND_PRICE_SIGNAL_PATTERN.matcher(text).find();
     }
 
     public record WebGroundingResult(

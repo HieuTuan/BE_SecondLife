@@ -9,14 +9,16 @@ import com.secondlife.secondlife.entity.ValuationMarketReference;
 import com.secondlife.secondlife.entity.ValuationWebGroundingCache;
 import com.secondlife.secondlife.enums.ValuationPricingRegime;
 import com.secondlife.secondlife.integration.ai.GoogleSearchPriceGroundingClient;
+import com.secondlife.secondlife.integration.ai.OllamaWebSearchGroundingClient;
+import com.secondlife.secondlife.integration.ai.SerperWebSearchGroundingClient;
 import com.secondlife.secondlife.repository.ItemRepository;
 import com.secondlife.secondlife.repository.OrderRepository;
 import com.secondlife.secondlife.repository.PostRepository;
 import com.secondlife.secondlife.repository.ValuationMarketReferenceRepository;
 import com.secondlife.secondlife.repository.ValuationWebGroundingCacheRepository;
 import com.secondlife.secondlife.service.ValuationEvidenceRetrievalService;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -45,7 +47,6 @@ import java.util.regex.Pattern;
 
 @Slf4j
 @Service
-@RequiredArgsConstructor
 public class ValuationEvidenceRetrievalServiceImpl implements ValuationEvidenceRetrievalService {
 
     private static final TypeReference<List<ValuationEvidenceItemResponse>> EVIDENCE_LIST_TYPE =
@@ -62,7 +63,56 @@ public class ValuationEvidenceRetrievalServiceImpl implements ValuationEvidenceR
     private final ValuationMarketReferenceRepository referenceRepository;
     private final ValuationWebGroundingCacheRepository webCacheRepository;
     private final GoogleSearchPriceGroundingClient googleSearchClient;
+    private final OllamaWebSearchGroundingClient ollamaWebSearchClient;
+    private final SerperWebSearchGroundingClient serperWebSearchClient;
     private final ObjectMapper objectMapper;
+
+    public ValuationEvidenceRetrievalServiceImpl(
+            OrderRepository orderRepository,
+            PostRepository postRepository,
+            ItemRepository itemRepository,
+            ValuationMarketReferenceRepository referenceRepository,
+            ValuationWebGroundingCacheRepository webCacheRepository,
+            GoogleSearchPriceGroundingClient googleSearchClient,
+            ObjectMapper objectMapper) {
+        this(orderRepository, postRepository, itemRepository, referenceRepository,
+                webCacheRepository, googleSearchClient, null, null, objectMapper);
+    }
+
+    public ValuationEvidenceRetrievalServiceImpl(
+            OrderRepository orderRepository,
+            PostRepository postRepository,
+            ItemRepository itemRepository,
+            ValuationMarketReferenceRepository referenceRepository,
+            ValuationWebGroundingCacheRepository webCacheRepository,
+            GoogleSearchPriceGroundingClient googleSearchClient,
+            OllamaWebSearchGroundingClient ollamaWebSearchClient,
+            ObjectMapper objectMapper) {
+        this(orderRepository, postRepository, itemRepository, referenceRepository,
+                webCacheRepository, googleSearchClient, ollamaWebSearchClient, null, objectMapper);
+    }
+
+    @Autowired
+    public ValuationEvidenceRetrievalServiceImpl(
+            OrderRepository orderRepository,
+            PostRepository postRepository,
+            ItemRepository itemRepository,
+            ValuationMarketReferenceRepository referenceRepository,
+            ValuationWebGroundingCacheRepository webCacheRepository,
+            GoogleSearchPriceGroundingClient googleSearchClient,
+            @Autowired(required = false) OllamaWebSearchGroundingClient ollamaWebSearchClient,
+            @Autowired(required = false) SerperWebSearchGroundingClient serperWebSearchClient,
+            ObjectMapper objectMapper) {
+        this.orderRepository = orderRepository;
+        this.postRepository = postRepository;
+        this.itemRepository = itemRepository;
+        this.referenceRepository = referenceRepository;
+        this.webCacheRepository = webCacheRepository;
+        this.googleSearchClient = googleSearchClient;
+        this.ollamaWebSearchClient = ollamaWebSearchClient;
+        this.serperWebSearchClient = serperWebSearchClient;
+        this.objectMapper = objectMapper;
+    }
 
     @Override
     @Transactional
@@ -374,15 +424,18 @@ public class ValuationEvidenceRetrievalServiceImpl implements ValuationEvidenceR
         String cacheKey = buildCacheKey(query.itemId(), query.brand(), query.title());
         Instant now = Instant.now();
 
-        // Layer 2: Check DB Cache (TTL configurable, default 72h)
+        // Layer 2: Check DB Cache (TTL configurable, default 72h; auto-refresh legacy entries with blocked social links or unformatted Serper sources)
         Optional<ValuationWebGroundingCache> cachedOpt = webCacheRepository.findByCacheKey(cacheKey);
         if (cachedOpt.isPresent()) {
             ValuationWebGroundingCache cached = cachedOpt.get();
-            if (cached.getExpiresAt() != null && cached.getExpiresAt().isAfter(now)) {
+            List<ValuationEvidenceItemResponse> cachedSources = parseCachedSources(cached.getSourcesJson());
+            boolean needsUpgradeRefresh = cachedSources.stream().anyMatch(s ->
+                    GoogleSearchPriceGroundingClient.isBlockedSocialOrOpaqueUrl(s.sourceUrl())
+                            || "Google Search (Serper)".equals(s.sourceName()));
+            if (cached.getExpiresAt() != null && cached.getExpiresAt().isAfter(now) && !needsUpgradeRefresh) {
                 cached.setHitCount(cached.getHitCount() + 1);
                 webCacheRepository.save(cached);
-                List<ValuationEvidenceItemResponse> sources = parseCachedSources(cached.getSourcesJson());
-                return new Tier3Outcome(cached.getEstimatedMin(), cached.getEstimatedMax(), sources, true);
+                return new Tier3Outcome(cached.getEstimatedMin(), cached.getEstimatedMax(), cachedSources, true);
             }
         }
 
@@ -396,6 +449,12 @@ public class ValuationEvidenceRetrievalServiceImpl implements ValuationEvidenceR
 
         Optional<GoogleSearchPriceGroundingClient.WebGroundingResult> liveOpt =
                 googleSearchClient.searchMarketPrice(queryText, policy.getGoogleSearchTimeoutMs());
+        if (liveOpt.isEmpty() && ollamaWebSearchClient != null) {
+            liveOpt = ollamaWebSearchClient.searchMarketPrice(queryText, policy.getGoogleSearchTimeoutMs());
+        }
+        if (liveOpt.isEmpty() && serperWebSearchClient != null) {
+            liveOpt = serperWebSearchClient.searchMarketPrice(queryText, policy.getGoogleSearchTimeoutMs());
+        }
         if (liveOpt.isEmpty()) {
             return Tier3Outcome.empty();
         }
@@ -791,7 +850,7 @@ public class ValuationEvidenceRetrievalServiceImpl implements ValuationEvidenceR
     }
 
     private String buildCacheKey(UUID itemId, String brand, String title) {
-        String key = (itemId != null ? itemId.toString() : "none")
+        String key = "v10|" + (itemId != null ? itemId.toString() : "none")
                 + "|" + normalize(brand)
                 + "|" + normalize(title);
         return key.length() > 250 ? key.substring(0, 250) : key;
