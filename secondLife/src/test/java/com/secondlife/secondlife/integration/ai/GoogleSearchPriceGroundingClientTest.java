@@ -9,9 +9,9 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigDecimal;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -50,7 +50,7 @@ class GoogleSearchPriceGroundingClientTest {
     @Test
     void searchMarketPrice_FallsBackToSecondaryModelWhenPrimaryReturns404() {
         Client mockClient = Mockito.mock(Client.class);
-        List<String> invokedModels = new ArrayList<>();
+        List<String> invokedModels = new CopyOnWriteArrayList<>();
         GenerateContentResponse mockResponse = mock(GenerateContentResponse.class);
         when(mockResponse.text()).thenReturn("{\"usedPriceMin\": \"1.200.000\", \"usedPriceMax\": \"2.400.000\", \"summary\": \"ok\"}");
         when(mockResponse.candidates()).thenReturn(Optional.empty());
@@ -68,7 +68,7 @@ class GoogleSearchPriceGroundingClientTest {
         };
 
         Optional<GoogleSearchPriceGroundingClient.WebGroundingResult> result =
-                client.searchMarketPrice("Kệ Tivi Hàng nhập khẩu bệt tối giản", 5000);
+                client.searchMarketPrice("Kệ Tivi Hàng nhập khẩu bệt tối giản", 15000);
 
         assertTrue(result.isPresent());
         assertEquals(List.of("gemini-2.5-flash", "gemini-2.5-flash-lite"), invokedModels);
@@ -80,7 +80,7 @@ class GoogleSearchPriceGroundingClientTest {
     @Test
     void searchMarketPrice_FallsBackToGemini31FlashLiteWhenPrimaryHits429() {
         Client mockClient = Mockito.mock(Client.class);
-        List<String> invokedModels = new ArrayList<>();
+        List<String> invokedModels = new CopyOnWriteArrayList<>();
         GenerateContentResponse mockResponse = mock(GenerateContentResponse.class);
         when(mockResponse.text()).thenReturn("{\"usedPriceMin\": \"1.200.000\", \"usedPriceMax\": \"2.400.000\", \"summary\": \"ok\"}");
         when(mockResponse.candidates()).thenReturn(Optional.empty());
@@ -98,7 +98,7 @@ class GoogleSearchPriceGroundingClientTest {
         };
 
         Optional<GoogleSearchPriceGroundingClient.WebGroundingResult> result =
-                client.searchMarketPrice("Kệ Tivi Hàng nhập khẩu bệt tối giản", 5000);
+                client.searchMarketPrice("Kệ Tivi Hàng nhập khẩu bệt tối giản", 15000);
 
         assertTrue(result.isPresent());
         assertEquals(List.of("gemini-3.5-flash-lite", "gemini-3.1-flash-lite"), invokedModels);
@@ -110,7 +110,7 @@ class GoogleSearchPriceGroundingClientTest {
     @Test
     void searchMarketPrice_TripsCircuitBreakerWhenBothPrimaryAndBackupHit429() {
         Client mockClient = Mockito.mock(Client.class);
-        List<String> invokedModels = new ArrayList<>();
+        List<String> invokedModels = new CopyOnWriteArrayList<>();
         GoogleSearchPriceGroundingClient client = new GoogleSearchPriceGroundingClient(
                 mockClient, objectMapper, "gemini-3.5-flash-lite", "gemini-3.1-flash-lite") {
             @Override
@@ -121,7 +121,7 @@ class GoogleSearchPriceGroundingClientTest {
         };
 
         Optional<GoogleSearchPriceGroundingClient.WebGroundingResult> result =
-                client.searchMarketPrice("Kệ Tivi", 5000);
+                client.searchMarketPrice("Kệ Tivi", 15000);
 
         assertTrue(result.isEmpty());
         assertEquals(List.of("gemini-3.5-flash-lite", "gemini-3.1-flash-lite"), invokedModels);
@@ -131,7 +131,7 @@ class GoogleSearchPriceGroundingClientTest {
     @Test
     void searchMarketPrice_GivesBackupFreshTimeoutAndSkipsPrimaryDuringCooldown() {
         Client mockClient = Mockito.mock(Client.class);
-        List<String> invokedModels = new ArrayList<>();
+        List<String> invokedModels = new CopyOnWriteArrayList<>();
         GenerateContentResponse mockResponse = mock(GenerateContentResponse.class);
         when(mockResponse.text()).thenReturn("{\"usedPriceMin\": \"1.500.000\", \"usedPriceMax\": \"2.500.000\", \"summary\": \"ok\"}");
         when(mockResponse.candidates()).thenReturn(Optional.empty());
