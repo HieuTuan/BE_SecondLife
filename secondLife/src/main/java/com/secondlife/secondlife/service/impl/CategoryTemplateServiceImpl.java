@@ -605,9 +605,12 @@ public class CategoryTemplateServiceImpl implements CategoryTemplateService {
                 - Nếu là Tủ lạnh / Tủ đông / Tủ mát:
                   + Hỏi dung tích sử dụng khoảng bao nhiêu lít? (Ví dụ: Mini dưới 100 lít, 150 - 250 lít, 260 - 400 lít, Trên 400 lít cỡ lớn)
                   + Hỏi kiểu thiết kế cánh tủ và công nghệ Inverter? (Ví dụ: 2 cánh ngăn đá trên Inverter, Ngăn đá dưới Inverter, Side by Side / 4 cánh lấy nước ngoài, Tủ tiêu chuẩn không Inverter)
-                - Nếu là Máy giặt / Máy sấy quần áo:
-                  + Hỏi khối lượng giặt hoặc sấy tối đa bao nhiêu kg? (Ví dụ: Dưới 8 kg, 8.5 - 9.5 kg, 10 - 11 kg, Trên 12 kg hoặc giặt sấy kết hợp)
+                - Nếu là Máy giặt:
+                  + Hỏi khối lượng giặt tối đa bao nhiêu kg và có tích hợp sấy không? (Ví dụ: Dưới 8 kg, 8.5 - 9.5 kg, 10 - 11 kg, Giặt sấy kết hợp 2 trong 1)
                   + Hỏi thiết kế cửa lồng giặt và công nghệ truyền động? (Ví dụ: Cửa trước lồng ngang Inverter, Cửa trên lồng đứng Inverter, Truyền động trực tiếp êm ái, Cửa trên dây curoa tiêu chuẩn)
+                - Nếu là Máy sấy quần áo:
+                  + Hỏi loại công nghệ sấy của máy là gì? (Ví dụ: Máy sấy thông hơi, Máy sấy ngưng tụ, Máy sấy bơm nhiệt Heat Pump, Tủ sấy quần áo)
+                  + Hỏi khối lượng sấy tối đa bao nhiêu kg và có Inverter không? (Ví dụ: 7 - 7.5 kg, 8 - 8.5 kg Inverter, 9 kg Inverter, Từ 10 kg trở lên)
                 - Nếu là Thiết bị nhà bếp (Nồi chiên không dầu, Nồi cơm điện, Lò vi sóng, Lò nướng, Bếp từ, Máy rửa bát, Máy lọc nước):
                   + Hỏi dung tích (lít), công suất (W), số vùng nấu hoặc số bộ bát đĩa/lõi lọc tương ứng với "%s"?
                   + Hỏi công nghệ gia nhiệt/lọc và bảng điều khiển (Cao tần IH, cảm ứng LED, núm vặn cơ, đối lưu, RO nóng lạnh...)?
@@ -660,7 +663,7 @@ public class CategoryTemplateServiceImpl implements CategoryTemplateService {
         List<String> lines = new ArrayList<>();
         lines.add("**Tần suất và mức độ sử dụng thực tế của sản phẩm?** (Ví dụ: Dùng hằng ngày ổn định, Dùng ít 2-3 lần/tuần, Mới dùng lướt vài lần cất kho, Chưa từng sử dụng)");
         lines.add(String.format("**Tình trạng ngoại quan của %s và phụ kiện đi kèm?** (Ví dụ: %s)", target, accessoryExamples));
-        lines.add(String.format("**Tình trạng vận hành kỹ thuật, lịch sử sửa chữa và bảo hành?** (Ví dụ: %s)", operationExamples));
+        lines.add(String.format("**Tình trạng vận hành thực tế của %s?** (Ví dụ: %s)", target, operationExamples));
         lines.addAll(extractSpecializedSpecLines(categoryName, itemName));
         return String.join("\n", lines);
     }
@@ -687,23 +690,23 @@ public class CategoryTemplateServiceImpl implements CategoryTemplateService {
 
     private static String resolveOperationExamples(String lower) {
         if (lower.contains("tivi") || lower.contains("tv") || lower.contains("màn hình")) {
-            return "Nguyên zin chưa sửa chữa kết nối Wifi mượt, Hoạt động hoàn hảo còn bảo hành hãng, Nguyên bản chạy ổn định đã hết bảo hành, Đã bảo hành/thay đèn nền một lần";
+            return "Hoạt động bình thường kết nối Wifi mượt, Hình ảnh âm thanh ổn định không lỗi vặt, Đôi lúc hơi chậm khi mở ứng dụng, Chưa kiểm tra hết các cổng kết nối";
         }
         if (lower.contains("máy lạnh") || lower.contains("điều hòa")) {
-            return "Làm lạnh sâu block êm nguyên zin chưa sửa, Gas zin chạy êm tiết kiệm điện còn bảo hành, Hoạt động tốt đã vệ sinh bảo dưỡng sạch, Đã từng bơm bổ sung gas";
+            return "Làm lạnh sâu block chạy êm không ồn, Hoạt động ổn định gió mạnh, Có tiếng ồn nhẹ khi vận hành, Đã tháo sẵn chưa kiểm tra lại";
         }
         if (lower.contains("tủ lạnh") || lower.contains("tủ đông") || lower.contains("tủ mát")) {
-            return "Làm lạnh sâu làm đá nhanh block êm nguyên zin, Không đóng tuyết chạy êm còn bảo hành hãng, Vận hành ổn định hết bảo hành chưa sửa chữa, Đã thay rơ-le/bảo dưỡng nhẹ";
+            return "Làm lạnh sâu làm đá nhanh chạy êm, Hoạt động ổn định không đóng tuyết, Có tiếng ồn nhẹ khi máy nén chạy, Chưa kiểm tra kỹ gần đây";
         }
         if (lower.contains("máy giặt") || lower.contains("máy sấy")) {
-            return "Giặt sạch vắt êm không rung lắc nguyên zin, Motor chạy êm bảng mạch tốt còn bảo hành, Hoạt động hoàn hảo mọi chế độ hết bảo hành, Đã vệ sinh lồng giặt/bảo dưỡng định kỳ";
+            return "Hoạt động bình thường chạy êm không rung lắc, Vận hành ổn định mọi chế độ, Có tiếng ồn hoặc rung nhẹ khi quay tốc độ cao, Chưa kiểm tra hết các chương trình";
         }
         if (lower.contains("sofa") || lower.contains("bàn") || lower.contains("ghế")
                 || lower.contains("giường") || lower.contains("tủ quần áo") || lower.contains("nệm")
                 || lower.contains("đệm") || lower.contains("nội thất")) {
-            return "Kết cấu nguyên bản chắc chắn không mối mọt, Không ọp ẹp không xẹp lún sử dụng tốt, Bản lề/ốc vít trơn tru nguyên zin, Đã gia cố hoặc bọc lại bề mặt";
+            return "Kết cấu chắc chắn không ọp ẹp không mối mọt, Đàn hồi tốt không xẹp lún sử dụng bình thường, Bản lề và ray trượt trơn tru, Có tiếng kêu nhẹ khi sử dụng";
         }
-        return "Nguyên zin 100% chạy êm chưa từng sửa chữa, Hoạt động tốt mọi chức năng còn bảo hành hãng, Vận hành ổn định đã hết bảo hành, Có lỗi nhẹ hoặc đã bảo dưỡng một lần";
+        return "Hoạt động bình thường chạy êm ổn định, Vận hành tốt mọi chức năng, Có tiếng ồn bất thường nhẹ khi hoạt động, Chưa kiểm tra gần đây";
     }
 
     private static List<String> extractSpecializedSpecLines(String categoryName, String itemName) {
@@ -730,10 +733,28 @@ public class CategoryTemplateServiceImpl implements CategoryTemplateService {
                     "**Kiểu thiết kế cánh tủ và công nghệ Inverter?** (Ví dụ: 2 cánh ngăn đá trên Inverter, 2 cánh ngăn đá dưới Inverter, Side by Side / 4 cánh, Tủ tiêu chuẩn không Inverter)"
             );
         }
-        if (lower.contains("máy giặt") || lower.contains("máy sấy")) {
+        if (lower.contains("máy sấy")) {
             return List.of(
-                    "**Khối lượng giặt / sấy tối đa là bao nhiêu kg?** (Ví dụ: Dưới 8 kg, 8.5 - 9.5 kg, 10 - 11 kg, Trên 12 kg hoặc giặt sấy kết hợp)",
+                    "**Loại công nghệ sấy của máy sấy là gì?** (Ví dụ: Máy sấy thông hơi, Máy sấy ngưng tụ, Máy sấy bơm nhiệt Heat Pump, Tủ sấy quần áo)",
+                    "**Khối lượng sấy tối đa là bao nhiêu kg và có Inverter không?** (Ví dụ: 7 - 7.5 kg tiêu chuẩn, 8 - 8.5 kg Inverter, 9 kg Inverter tiết kiệm điện, Từ 10 kg trở lên)"
+            );
+        }
+        if (lower.contains("máy giặt")) {
+            return List.of(
+                    "**Khối lượng giặt tối đa là bao nhiêu kg và có tích hợp sấy không?** (Ví dụ: Dưới 8 kg, 8.5 - 9.5 kg, 10 - 11 kg, Giặt sấy kết hợp 2 trong 1)",
                     "**Thiết kế cửa lồng giặt và công nghệ truyền động?** (Ví dụ: Cửa trước lồng ngang Inverter, Cửa trên lồng đứng Inverter, Truyền động trực tiếp êm ái, Cửa trên thông thường)"
+            );
+        }
+        if (lower.contains("máy lọc nước")) {
+            return List.of(
+                    "**Loại công nghệ lọc và tính năng của máy lọc nước?** (Ví dụ: Máy lọc nước RO tiêu chuẩn, Máy lọc nước RO nóng lạnh nguội, Bộ lọc Nano / UF không dùng điện, Máy lọc nước ion kiềm)",
+                    "**Số cấp lõi lọc và thời điểm thay lõi gần nhất?** (Ví dụ: 7 - 8 lõi mới thay dưới 6 tháng, 9 - 10 lõi còn tốt, Cần thay lõi lọc định kỳ, Đầy đủ bình áp và vòi inox)"
+            );
+        }
+        if (lower.contains("giàn phơi")) {
+            return List.of(
+                    "**Loại cơ chế vận hành của giàn phơi thông minh?** (Ví dụ: Giàn phơi quay tay gắn trần, Giàn phơi điều khiển điện tử có remote, Giàn phơi gắn tường xếp gọn, Giàn phơi có đèn sấy/khử khuẩn)",
+                    "**Số thanh phơi và chất liệu hợp kim hiện tại?** (Ví dụ: 2 thanh nhôm hợp kim chịu lực tốt, 4 thanh đa năng kèm kẹp, Cáp lụa inox trơn tru không gỉ, Đủ bộ tời và puly lắp đặt)"
             );
         }
         if (lower.contains("nồi chiên") || lower.contains("lò vi sóng") || lower.contains("lò nướng")

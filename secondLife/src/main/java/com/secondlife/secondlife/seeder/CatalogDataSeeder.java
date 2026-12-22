@@ -132,7 +132,7 @@ public class CatalogDataSeeder implements ApplicationRunner {
                     List.of("Máy nước nóng", "Tủ / Kệ phòng tắm", "Bồn rửa mặt", "Bồn cầu", "Gương", "Vòi hoa sen"));
 
             seedCategoryWithItems("Phòng khách", "Nội thất và thiết bị phòng khách",
-                    List.of("Sofa / Ghế dài", "Kệ Tivi", "Đèn đứng", "Giá sách / Kệ sách", "Bàn trà / Bàn sofa", "Ghế bành"));
+                    List.of("Tivi", "Sofa / Ghế dài", "Kệ Tivi", "Đèn đứng", "Giá sách / Kệ sách", "Bàn trà / Bàn sofa", "Ghế bành"));
 
             seedCategoryWithItems("Khác", "Các đồ dùng gia đình khác",
                     List.of("Máy lạnh / Điều hòa", "Quạt máy", "Máy lọc nước gia đình", "Máy hút bụi", "Máy lọc không khí", "Kệ để giày", "Tủ đựng đồ"));
@@ -148,7 +148,11 @@ public class CatalogDataSeeder implements ApplicationRunner {
                 ensureItemExists(cat, "Máy rửa bát");
                 ensureItemExists(cat, "Bộ nồi chảo");
             } else if ("Ban công & Giặt giũ".equalsIgnoreCase(cat.getName())) {
+                ensureItemExists(cat, "Máy sấy");
+                ensureItemExists(cat, "Máy giặt");
                 ensureItemExists(cat, "Giàn phơi thông minh");
+            } else if ("Phòng khách".equalsIgnoreCase(cat.getName())) {
+                ensureItemExists(cat, "Tivi");
             } else if ("Khác".equalsIgnoreCase(cat.getName()) || "Thiết bị & Tiện ích khác".equalsIgnoreCase(cat.getName())) {
                 ensureItemExists(cat, "Máy lạnh / Điều hòa");
                 ensureItemExists(cat, "Máy lọc nước gia đình");
