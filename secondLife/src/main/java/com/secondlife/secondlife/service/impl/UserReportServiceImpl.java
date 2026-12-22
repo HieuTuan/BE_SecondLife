@@ -12,6 +12,7 @@ import com.secondlife.secondlife.dto.request.ReportRequests.ResponsibleParty;
 import com.secondlife.secondlife.dto.request.ReportRequests.Status;
 import com.secondlife.secondlife.dto.request.ReportRequests.TargetType;
 import com.secondlife.secondlife.dto.response.ReportResponse;
+import com.secondlife.secondlife.dto.response.ReportSubmissionResponse;
 import com.secondlife.secondlife.dto.response.SellerOrderDisputeResponse;
 import com.secondlife.secondlife.dto.response.SellerOrderDisputeDetailResponse;
 import com.secondlife.secondlife.entity.Order;
@@ -19,9 +20,11 @@ import com.secondlife.secondlife.exception.BadRequestException;
 import com.secondlife.secondlife.exception.ConflictException;
 import com.secondlife.secondlife.exception.ForbiddenException;
 import com.secondlife.secondlife.exception.NotFoundException;
+import com.secondlife.secondlife.mapper.ReportSubmissionMapper;
 import com.secondlife.secondlife.mapper.UserReportMapper;
 import com.secondlife.secondlife.repository.OrderRepository;
 import com.secondlife.secondlife.repository.PostRepository;
+import com.secondlife.secondlife.repository.ReportSubmissionRepository;
 import com.secondlife.secondlife.repository.UserReportRepository;
 import com.secondlife.secondlife.service.ListingReportNotifications;
 import com.secondlife.secondlife.service.OrderDisputeService;
@@ -59,16 +62,20 @@ public class UserReportServiceImpl implements UserReportService {
     private final ReportEvidenceService evidence;
     private final ListingReportNotifications notifications;
     private final UserReportMapper mapper;
+    private final ReportSubmissionRepository submissions;
+    private final ReportSubmissionMapper submissionMapper;
     private final ObjectMapper json;
     public UserReportServiceImpl(UserReportRepository reports,OrderRepository orders,PostRepository posts,
             SellerReputationService reputation,ReputationProperties properties,
-            ReportEvidenceService evidence,ListingReportNotifications notifications,UserReportMapper mapper,ObjectMapper json,OrderDisputeService disputes,
+            ReportEvidenceService evidence,ListingReportNotifications notifications,UserReportMapper mapper,
+            ReportSubmissionRepository submissions,ReportSubmissionMapper submissionMapper,
+            ObjectMapper json,OrderDisputeService disputes,
             @Qualifier("orderReleaseClock") Clock clock) {
         this.clock = clock;
         this.disputes=disputes;
         this.reports=reports; this.orders=orders; this.posts=posts; this.reputation=reputation;
         this.properties=properties; this.evidence=evidence; this.notifications=notifications;
-        this.mapper=mapper; this.json=json;
+        this.mapper=mapper; this.submissions=submissions; this.submissionMapper=submissionMapper; this.json=json;
     }
 
     @Transactional
@@ -152,12 +159,18 @@ public class UserReportServiceImpl implements UserReportService {
         if (report.orderId() == null || !sellerId.equals(report.sellerId())) {
             throw new NotFoundException("Order dispute not found");
         }
+        List<ReportSubmissionResponse> buyerSupplements = submissions
+                .findByReportIdAndAuthorIdOrderByCreatedAtAscIdAsc(report.id(), report.reporterId(), PageRequest.of(0, 50))
+                .getContent()
+                .stream()
+                .map(submission -> submissionMapper.toResponse(submission, json))
+                .toList();
         return new SellerOrderDisputeDetailResponse(
                 report.id(), report.reasonCode(), report.description(), report.evidenceUrls(),
                 report.status(), report.responsibleParty(), report.decisionReason(), report.resolvedAt(),
                 report.orderId(), report.postId(), report.resolutionAction(), report.refundedAt(),
                 report.refundAmount(), report.returnShipmentId(), report.sellerResponseDeadlineAt(),
-                report.sellerRespondedAt(), report.createdAt()
+                report.sellerRespondedAt(), report.createdAt(), buyerSupplements
         );
     }
 

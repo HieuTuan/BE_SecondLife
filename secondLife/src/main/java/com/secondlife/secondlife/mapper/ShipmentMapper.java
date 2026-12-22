@@ -9,9 +9,13 @@ import org.mapstruct.Mapper;
 import org.mapstruct.Mapping;
 import org.mapstruct.MappingTarget;
 import org.springframework.stereotype.Component;
+import tools.jackson.databind.ObjectMapper;
+
+import java.util.List;
 
 @Component
 public class ShipmentMapper {
+    private static final ObjectMapper JSON = new ObjectMapper();
     private final Delegate delegate;
 
     public ShipmentMapper(Delegate delegate) {
@@ -30,11 +34,24 @@ public class ShipmentMapper {
         delegate.snapshotRoute(shipment, sender, receiver);
     }
 
-    @Mapper(config = MapStructConfiguration.class)
+    public static List<String> parsePackingEvidenceUrls(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return List.of();
+        }
+        try {
+            String[] parsed = JSON.readValue(raw, String[].class);
+            return parsed == null ? List.of() : List.of(parsed);
+        } catch (RuntimeException ex) {
+            return List.of();
+        }
+    }
+
+    @Mapper(config = MapStructConfiguration.class, imports = ShipmentMapper.class)
     public interface Delegate {
         @Mapping(target = "shipmentId", source = "source.id")
         @Mapping(target = "trackingUrl", source = "source.shareLink")
         @Mapping(target = "canRebook", source = "canRebook")
+        @Mapping(target = "packingEvidenceUrls", expression = "java(ShipmentMapper.parsePackingEvidenceUrls(source.getPackingEvidenceUrls()))")
         ShipmentResponse toResponse(Shipment source, boolean canRebook);
 
         @BeanMapping(ignoreByDefault = true)

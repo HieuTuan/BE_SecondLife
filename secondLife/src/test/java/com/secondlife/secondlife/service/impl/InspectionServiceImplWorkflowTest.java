@@ -1422,4 +1422,42 @@ class InspectionServiceImplWorkflowTest {
         verify(orderRepository, never()).saveAndFlush(any());
         verify(paidOrderService, never()).complete(any(), anyBoolean());
     }
+
+    @Test
+    @DisplayName("WP-1j: Chặn gửi kiểm định khi đang có đề xuất trả giá PENDING, nhưng cho phép sau khi ACCEPTED")
+    void testRequestInspectionRejectsPendingNegotiationAndFlagsContext() {
+        when(userRepository.findById(buyer.getId())).thenReturn(Optional.of(buyer));
+        when(postRepository.findByIdForUpdate(post.getId())).thenReturn(Optional.of(post));
+        when(postRepository.findById(post.getId())).thenReturn(Optional.of(post));
+        when(inspectionOrderRepository.findActiveByPostId(post.getId())).thenReturn(Optional.empty());
+        when(inspectionOrderRepository.existsPendingProposalByPostAndBuyer(post.getId(), buyer.getId())).thenReturn(false);
+
+        Negotiation pendingNeg = new Negotiation();
+        pendingNeg.setId(UUID.randomUUID());
+        pendingNeg.setPost(post);
+        pendingNeg.setBuyer(buyer);
+        pendingNeg.setStatus(NegotiationStatus.PENDING);
+        pendingNeg.setExpiredAt(Instant.now().plus(2, ChronoUnit.HOURS));
+        when(negotiationRepository.findByPostIdAndBuyerIdAndStatusIn(
+                post.getId(), buyer.getId(), List.of(NegotiationStatus.PENDING)))
+                .thenReturn(List.of(pendingNeg));
+
+        var ctx = service.getProposalContext(post.getId(), buyer.getId());
+        assertTrue(ctx.buyerHasPendingNegotiation());
+
+        InspectionBuyRequest req = new InspectionBuyRequest(
+                post.getId(),
+                InspectionOrderType.AT_CENTER,
+                InspectionFeePayer.BUYER_PAYS,
+                true,
+                null,
+                null,
+                null,
+                null,
+                null, null, null, null, UUID.randomUUID()
+        );
+
+        assertThrows(ConflictException.class, () -> service.requestInspection(buyer.getId(), req));
+        verify(inspectionOrderRepository, never()).save(any());
+    }
 }

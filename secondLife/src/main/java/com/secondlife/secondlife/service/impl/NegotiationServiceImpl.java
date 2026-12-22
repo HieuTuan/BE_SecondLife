@@ -14,6 +14,7 @@ import com.secondlife.secondlife.exception.BadRequestException;
 import com.secondlife.secondlife.exception.ConflictException;
 import com.secondlife.secondlife.exception.NotFoundException;
 import com.secondlife.secondlife.mapper.NegotiationMapper;
+import com.secondlife.secondlife.repository.InspectionOrderRepository;
 import com.secondlife.secondlife.repository.NegotiationRepository;
 import com.secondlife.secondlife.repository.PostRepository;
 import com.secondlife.secondlife.repository.UserRepository;
@@ -62,10 +63,16 @@ public class NegotiationServiceImpl implements NegotiationService {
     private final long acceptedTtlHours;
     private final long pendingTtlHours;
     private BuyerTrustService buyerTrustService;
+    private InspectionOrderRepository inspectionOrderRepository;
 
     @Autowired(required = false)
     public void setBuyerTrustService(BuyerTrustService buyerTrustService) {
         this.buyerTrustService = buyerTrustService;
+    }
+
+    @Autowired(required = false)
+    public void setInspectionOrderRepository(InspectionOrderRepository inspectionOrderRepository) {
+        this.inspectionOrderRepository = inspectionOrderRepository;
     }
 
     public NegotiationServiceImpl(NegotiationRepository negotiationRepository, PostRepository postRepository,
@@ -133,6 +140,7 @@ public class NegotiationServiceImpl implements NegotiationService {
         if (hasActiveNonExpiredNegotiation(post, buyerId)) {
             throw new BadRequestException("You already have an active negotiation for this post");
         }
+        assertNoOpenInspectionForBuyer(post, buyerId);
 
         BigDecimal offeredPrice = requestDTO.offeredPrice();
         validateNegotiationOffer(post, buyerId, offeredPrice, ROLE_BUYER);
@@ -193,6 +201,7 @@ public class NegotiationServiceImpl implements NegotiationService {
         if (hasActiveNonExpiredNegotiation(post, buyerId)) {
             throw new BadRequestException("There is already an active negotiation for this post and buyer");
         }
+        assertNoOpenInspectionForBuyer(post, buyerId);
 
         BigDecimal offeredPrice = requestDTO.offeredPrice();
         validateNegotiationOffer(post, buyerId, offeredPrice, ROLE_SELLER);
@@ -424,6 +433,14 @@ public class NegotiationServiceImpl implements NegotiationService {
     public Page<NegotiationResponseDTO> getSellerNegotiations(UUID sellerId, Pageable pageable) {
         Pageable safePageable = PageableUtils.sanitize(pageable, ALLOWED_NEGOTIATION_SORT_PROPERTIES, DEFAULT_NEGOTIATION_SORT);
         return negotiationRepository.findByPostUserId(sellerId, safePageable).map(negotiationMapper::toResponse);
+    }
+
+    private void assertNoOpenInspectionForBuyer(Post post, UUID buyerId) {
+        if (inspectionOrderRepository != null
+                && inspectionOrderRepository.existsOpenInspectionByPostAndBuyer(post.getId(), buyerId)) {
+            throw new ConflictException(
+                    "Đang có yêu cầu kiểm định mở cho sản phẩm này. Vui lòng hủy yêu cầu kiểm định trước nếu muốn thương lượng lại giá.");
+        }
     }
 
     private boolean hasActiveNonExpiredNegotiation(Post post, UUID buyerId) {

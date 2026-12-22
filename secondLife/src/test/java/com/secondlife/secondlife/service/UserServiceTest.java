@@ -18,13 +18,23 @@ import com.secondlife.secondlife.repository.UserRepository;
 import com.secondlife.secondlife.security.userdetails.UserPrincipalCache;
 import com.secondlife.secondlife.service.NotificationService;
 import com.secondlife.secondlife.service.impl.UserServiceImpl;
+import jakarta.persistence.criteria.CriteriaBuilder;
+import jakarta.persistence.criteria.CriteriaQuery;
+import jakarta.persistence.criteria.Path;
+import jakarta.persistence.criteria.Predicate;
+import jakarta.persistence.criteria.Root;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.domain.Specification;
 import org.springframework.security.crypto.password.PasswordEncoder;
 
 import java.lang.reflect.Field;
@@ -224,5 +234,37 @@ class UserServiceTest {
         verify(tokenService).revokeAllUserRefreshTokens(targetUserId);
         verify(userPrincipalCache).evictAfterCommit(targetUserId);
         verify(notificationService).sendAccountStatusChanged(targetUser, AccountStatus.LOCKED);
+    }
+
+    @Test
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    void getAdminUsers_ShouldExcludeDeletedAccountsByDefaultAndAllowExplicitDeletedFilter() {
+        Pageable pageable = PageRequest.of(0, 20);
+        when(userRepository.findAll(any(Specification.class), eq(pageable)))
+                .thenReturn(new PageImpl<>(java.util.List.of(), pageable, 0));
+
+        userService.getAdminUsers(null, null, null, pageable);
+        userService.getAdminUsers(null, AccountStatus.DELETED, null, pageable);
+
+        ArgumentCaptor<Specification<User>> specCaptor = ArgumentCaptor.forClass(Specification.class);
+        verify(userRepository, times(2)).findAll(specCaptor.capture(), eq(pageable));
+
+        Root<User> root = mock(Root.class);
+        CriteriaQuery<?> query = mock(CriteriaQuery.class);
+        CriteriaBuilder cb = mock(CriteriaBuilder.class);
+        Path<Object> statusPath = mock(Path.class);
+        Predicate predicate = mock(Predicate.class);
+
+        doReturn(Long.class).when(query).getResultType();
+        when(root.get("accountStatus")).thenReturn(statusPath);
+        when(cb.notEqual(statusPath, AccountStatus.DELETED)).thenReturn(predicate);
+        when(cb.equal(statusPath, AccountStatus.DELETED)).thenReturn(predicate);
+        when(cb.and(any(Predicate[].class))).thenReturn(predicate);
+
+        specCaptor.getAllValues().get(0).toPredicate(root, query, cb);
+        verify(cb).notEqual(statusPath, AccountStatus.DELETED);
+
+        specCaptor.getAllValues().get(1).toPredicate(root, query, cb);
+        verify(cb).equal(statusPath, AccountStatus.DELETED);
     }
 }
