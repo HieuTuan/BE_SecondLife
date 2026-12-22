@@ -4,8 +4,10 @@ import com.secondlife.secondlife.common.ApiResponse;
 import com.secondlife.secondlife.dto.request.SendMessageRequest;
 import com.secondlife.secondlife.dto.response.ChatMessageDto;
 import com.secondlife.secondlife.dto.response.ChatRoomDto;
+import com.secondlife.secondlife.dto.response.ChatSafetyStatusResponse;
 import com.secondlife.secondlife.security.CurrentUserProvider;
 import com.secondlife.secondlife.security.userdetails.CustomUserDetails;
+import com.secondlife.secondlife.service.ChatSafetyModerationService;
 import com.secondlife.secondlife.service.ChatService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -29,7 +31,16 @@ import java.util.UUID;
 public class ChatController {
 
     private final ChatService chatService;
+    private final ChatSafetyModerationService chatSafetyModerationService;
     private final CurrentUserProvider currentUserProvider;
+
+    @GetMapping("/safety-status")
+    @PreAuthorize("isAuthenticated()")
+    public ResponseEntity<ApiResponse<ChatSafetyStatusResponse>> getSafetyStatus(
+            @AuthenticationPrincipal CustomUserDetails userDetails) {
+        UUID userId = currentUserProvider.resolveUserId(userDetails);
+        return ResponseEntity.ok(ApiResponse.success(chatSafetyModerationService.getUserSafetyStatus(userId)));
+    }
 
     @PostMapping("/rooms")
     @PreAuthorize("isAuthenticated()")

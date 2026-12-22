@@ -1,5 +1,6 @@
 package com.secondlife.secondlife.dto.response;
 
+import com.secondlife.secondlife.enums.ChatMessageDeliveryStatus;
 import lombok.Builder;
 
 import java.time.Instant;
@@ -11,6 +12,19 @@ public record ChatMessageDto(
     UUID conversationId, // This is the roomId
     UUID senderId,
     String messageContent,
-    Instant sentAt
+    Instant sentAt,
+    ChatMessageDeliveryStatus deliveryStatus,
+    boolean safetyWarning,
+    String safetyWarningCode,
+    String blockedReason
 ) {
+    public ChatMessageDto(
+            UUID id,
+            UUID conversationId,
+            UUID senderId,
+            String messageContent,
+            Instant sentAt) {
+        this(id, conversationId, senderId, messageContent, sentAt,
+                ChatMessageDeliveryStatus.SENT, false, null, null);
+    }
 }
