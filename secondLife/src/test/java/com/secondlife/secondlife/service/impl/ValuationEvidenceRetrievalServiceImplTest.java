@@ -9,6 +9,8 @@ import com.secondlife.secondlife.entity.ValuationMarketReference;
 import com.secondlife.secondlife.entity.ValuationWebGroundingCache;
 import com.secondlife.secondlife.enums.ValuationPricingRegime;
 import com.secondlife.secondlife.integration.ai.GoogleSearchPriceGroundingClient;
+import com.secondlife.secondlife.integration.ai.OllamaWebSearchGroundingClient;
+import com.secondlife.secondlife.integration.ai.SerperWebSearchGroundingClient;
 import com.secondlife.secondlife.repository.ItemRepository;
 import com.secondlife.secondlife.repository.OrderRepository;
 import com.secondlife.secondlife.repository.PostRepository;
@@ -50,6 +52,8 @@ class ValuationEvidenceRetrievalServiceImplTest {
     @Mock private ValuationMarketReferenceRepository referenceRepository;
     @Mock private ValuationWebGroundingCacheRepository webCacheRepository;
     @Mock private GoogleSearchPriceGroundingClient googleSearchClient;
+    @Mock private OllamaWebSearchGroundingClient ollamaWebSearchClient;
+    @Mock private SerperWebSearchGroundingClient serperWebSearchClient;
 
     private ValuationEvidenceRetrievalServiceImpl service;
     private ObjectMapper objectMapper;
@@ -60,7 +64,7 @@ class ValuationEvidenceRetrievalServiceImplTest {
         objectMapper = new ObjectMapper();
         service = new ValuationEvidenceRetrievalServiceImpl(
                 orderRepository, postRepository, itemRepository, referenceRepository,
-                webCacheRepository, googleSearchClient, objectMapper);
+                webCacheRepository, googleSearchClient, ollamaWebSearchClient, serperWebSearchClient, objectMapper);
         policy = new AiValuationPolicy();
         policy.setMinComparableSamples(3);
         policy.setComparableLookbackDays(180);
@@ -303,6 +307,84 @@ class ValuationEvidenceRetrievalServiceImplTest {
         var ac25Hp = ValuationEvidenceRetrievalServiceImpl.extractSpecProfile("Máy lạnh", "Máy lạnh Daikin 2.5HP");
         assertEquals(1.0, ValuationEvidenceRetrievalServiceImpl.computeSpecCompatibility(acBtu, ac1Hp));
         assertEquals(0.0, ValuationEvidenceRetrievalServiceImpl.computeSpecCompatibility(acBtu, ac25Hp));
+    }
+
+    @Test
+    @DisplayName("Tier 3 falls back to Ollama Web Search when Google Search Grounding returns empty")
+    void tier3FallsBackToOllamaWebSearchWhenGoogleSearchEmpty() {
+        UUID itemId = UUID.randomUUID();
+        Item item = new Item();
+        item.setId(itemId);
+        item.setName("Kệ Tivi");
+        item.setPricingRegime(ValuationPricingRegime.STANDARD_DEPRECIATION);
+        when(itemRepository.findById(itemId)).thenReturn(Optional.of(item));
+        when(orderRepository.findCompletedComparablesByItem(any(), any(), any())).thenReturn(List.of());
+        when(postRepository.findComparableListingsByItem(any(), any(), any())).thenReturn(List.of());
+        when(referenceRepository.findByActiveTrueOrderByUpdatedAtDesc()).thenReturn(List.of());
+        when(webCacheRepository.findByCacheKey(anyString())).thenReturn(Optional.empty());
+        when(webCacheRepository.countByFetchedAtAfter(any())).thenReturn(0L);
+        when(googleSearchClient.searchMarketPrice(anyString(), anyInt())).thenReturn(Optional.empty());
+        when(ollamaWebSearchClient.searchMarketPrice(anyString(), anyInt()))
+                .thenReturn(Optional.of(new GoogleSearchPriceGroundingClient.WebGroundingResult(
+                        new BigDecimal("1200000"),
+                        new BigDecimal("1600000"),
+                        List.of(ValuationEvidenceItemResponse.builder()
+                                .sourceTier("WEB_GROUNDING")
+                                .title("Kệ tivi gỗ 1m5")
+                                .referencePrice(new BigDecimal("1400000"))
+                                .sourceName("Ollama Web Search")
+                                .sourceUrl("https://example.vn/ke-tivi")
+                                .build()))));
+
+        var query = new ValuationEvidenceRetrievalService.ValuationQuery(
+                null, null, itemId, "Phòng khách", "Kệ Tivi", null,
+                "Kệ Tivi Hàng nhập khẩu bệt tối giản", "Gỗ MDF chống ẩm", "GOOD");
+        var bundle = service.retrieve(query, policy);
+
+        assertEquals(1, bundle.webSourceCount());
+        assertEquals(new BigDecimal("1400000"), bundle.combinedAnchorMedian());
+        verify(ollamaWebSearchClient).searchMarketPrice(anyString(), anyInt());
+        verify(webCacheRepository).save(any(ValuationWebGroundingCache.class));
+    }
+
+    @Test
+    @DisplayName("Tier 3 falls back to Serper Google Search when Google Grounding and Ollama Web Search return empty")
+    void tier3FallsBackToSerperWhenGoogleAndOllamaEmpty() {
+        UUID itemId = UUID.randomUUID();
+        Item item = new Item();
+        item.setId(itemId);
+        item.setName("Kệ Tivi");
+        item.setPricingRegime(ValuationPricingRegime.STANDARD_DEPRECIATION);
+        when(itemRepository.findById(itemId)).thenReturn(Optional.of(item));
+        when(orderRepository.findCompletedComparablesByItem(any(), any(), any())).thenReturn(List.of());
+        when(postRepository.findComparableListingsByItem(any(), any(), any())).thenReturn(List.of());
+        when(referenceRepository.findByActiveTrueOrderByUpdatedAtDesc()).thenReturn(List.of());
+        when(webCacheRepository.findByCacheKey(anyString())).thenReturn(Optional.empty());
+        when(webCacheRepository.countByFetchedAtAfter(any())).thenReturn(0L);
+        when(googleSearchClient.searchMarketPrice(anyString(), anyInt())).thenReturn(Optional.empty());
+        when(ollamaWebSearchClient.searchMarketPrice(anyString(), anyInt())).thenReturn(Optional.empty());
+        when(serperWebSearchClient.searchMarketPrice(anyString(), anyInt()))
+                .thenReturn(Optional.of(new GoogleSearchPriceGroundingClient.WebGroundingResult(
+                        new BigDecimal("900000"),
+                        new BigDecimal("1500000"),
+                        List.of(ValuationEvidenceItemResponse.builder()
+                                .sourceTier("WEB_GROUNDING")
+                                .title("Thanh lý kệ tivi gỗ nhập khẩu")
+                                .referencePrice(new BigDecimal("1200000"))
+                                .sourceName("Google Search (Serper)")
+                                .sourceUrl("https://example.vn/ke-tivi-serper")
+                                .build()))));
+
+        var query = new ValuationEvidenceRetrievalService.ValuationQuery(
+                null, null, itemId, "Phòng khách", "Kệ Tivi", null,
+                "Kệ Tivi Hàng nhập khẩu bệt tối giản", "Gỗ MDF chống ẩm", "GOOD");
+        var bundle = service.retrieve(query, policy);
+
+        assertEquals(1, bundle.webSourceCount());
+        assertEquals(new BigDecimal("1200000"), bundle.combinedAnchorMedian());
+        verify(ollamaWebSearchClient).searchMarketPrice(anyString(), anyInt());
+        verify(serperWebSearchClient).searchMarketPrice(anyString(), anyInt());
+        verify(webCacheRepository).save(any(ValuationWebGroundingCache.class));
     }
 
     private Order completedOrder(UUID itemId, String brand, String title, String price, long daysAgo) {

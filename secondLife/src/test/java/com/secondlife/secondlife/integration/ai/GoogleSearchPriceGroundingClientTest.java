@@ -9,9 +9,9 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigDecimal;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -50,7 +50,7 @@ class GoogleSearchPriceGroundingClientTest {
     @Test
     void searchMarketPrice_FallsBackToSecondaryModelWhenPrimaryReturns404() {
         Client mockClient = Mockito.mock(Client.class);
-        List<String> invokedModels = new ArrayList<>();
+        List<String> invokedModels = new CopyOnWriteArrayList<>();
         GenerateContentResponse mockResponse = mock(GenerateContentResponse.class);
         when(mockResponse.text()).thenReturn("{\"usedPriceMin\": \"1.200.000\", \"usedPriceMax\": \"2.400.000\", \"summary\": \"ok\"}");
         when(mockResponse.candidates()).thenReturn(Optional.empty());
@@ -68,7 +68,7 @@ class GoogleSearchPriceGroundingClientTest {
         };
 
         Optional<GoogleSearchPriceGroundingClient.WebGroundingResult> result =
-                client.searchMarketPrice("Kệ Tivi Hàng nhập khẩu bệt tối giản", 5000);
+                client.searchMarketPrice("Kệ Tivi Hàng nhập khẩu bệt tối giản", 15000);
 
         assertTrue(result.isPresent());
         assertEquals(List.of("gemini-2.5-flash", "gemini-2.5-flash-lite"), invokedModels);
@@ -78,20 +78,95 @@ class GoogleSearchPriceGroundingClientTest {
     }
 
     @Test
-    void searchMarketPrice_TripsCircuitBreakerOn429QuotaError() {
+    void searchMarketPrice_FallsBackToGemini31FlashLiteWhenPrimaryHits429() {
         Client mockClient = Mockito.mock(Client.class);
+        List<String> invokedModels = new CopyOnWriteArrayList<>();
+        GenerateContentResponse mockResponse = mock(GenerateContentResponse.class);
+        when(mockResponse.text()).thenReturn("{\"usedPriceMin\": \"1.200.000\", \"usedPriceMax\": \"2.400.000\", \"summary\": \"ok\"}");
+        when(mockResponse.candidates()).thenReturn(Optional.empty());
+
         GoogleSearchPriceGroundingClient client = new GoogleSearchPriceGroundingClient(
-                mockClient, objectMapper, "gemini-2.5-flash", "gemini-2.5-flash-lite") {
+                mockClient, objectMapper, "gemini-3.5-flash-lite", "gemini-3.1-flash-lite") {
             @Override
             protected GenerateContentResponse invokeModel(String model, String prompt, GenerateContentConfig config) {
+                invokedModels.add(model);
+                if ("gemini-3.5-flash-lite".equals(model)) {
+                    throw new RuntimeException("429 RESOURCE_EXHAUSTED: quota exceeded on primary model");
+                }
+                return mockResponse;
+            }
+        };
+
+        Optional<GoogleSearchPriceGroundingClient.WebGroundingResult> result =
+                client.searchMarketPrice("Kệ Tivi Hàng nhập khẩu bệt tối giản", 15000);
+
+        assertTrue(result.isPresent());
+        assertEquals(List.of("gemini-3.5-flash-lite", "gemini-3.1-flash-lite"), invokedModels);
+        assertEquals(new BigDecimal("1200000"), result.get().estimatedMin());
+        assertEquals(new BigDecimal("2400000"), result.get().estimatedMax());
+        assertFalse(client.isCircuitOpen());
+    }
+
+    @Test
+    void searchMarketPrice_TripsCircuitBreakerWhenBothPrimaryAndBackupHit429() {
+        Client mockClient = Mockito.mock(Client.class);
+        List<String> invokedModels = new CopyOnWriteArrayList<>();
+        GoogleSearchPriceGroundingClient client = new GoogleSearchPriceGroundingClient(
+                mockClient, objectMapper, "gemini-3.5-flash-lite", "gemini-3.1-flash-lite") {
+            @Override
+            protected GenerateContentResponse invokeModel(String model, String prompt, GenerateContentConfig config) {
+                invokedModels.add(model);
                 throw new RuntimeException("429 RESOURCE_EXHAUSTED: quota exceeded");
             }
         };
 
         Optional<GoogleSearchPriceGroundingClient.WebGroundingResult> result =
-                client.searchMarketPrice("Kệ Tivi", 5000);
+                client.searchMarketPrice("Kệ Tivi", 15000);
 
         assertTrue(result.isEmpty());
+        assertEquals(List.of("gemini-3.5-flash-lite", "gemini-3.1-flash-lite"), invokedModels);
         assertTrue(client.isCircuitOpen());
+    }
+
+    @Test
+    void searchMarketPrice_GivesBackupFreshTimeoutAndSkipsPrimaryDuringCooldown() {
+        Client mockClient = Mockito.mock(Client.class);
+        List<String> invokedModels = new CopyOnWriteArrayList<>();
+        GenerateContentResponse mockResponse = mock(GenerateContentResponse.class);
+        when(mockResponse.text()).thenReturn("{\"usedPriceMin\": \"1.500.000\", \"usedPriceMax\": \"2.500.000\", \"summary\": \"ok\"}");
+        when(mockResponse.candidates()).thenReturn(Optional.empty());
+
+        GoogleSearchPriceGroundingClient client = new GoogleSearchPriceGroundingClient(
+                mockClient, objectMapper, "gemini-3.5-flash-lite", "gemini-3.1-flash-lite") {
+            @Override
+            protected GenerateContentResponse invokeModel(String model, String prompt, GenerateContentConfig config) {
+                invokedModels.add(model);
+                try {
+                    if ("gemini-3.5-flash-lite".equals(model)) {
+                        Thread.sleep(1300);
+                        throw new RuntimeException("429 RESOURCE_EXHAUSTED: quota exceeded");
+                    }
+                    Thread.sleep(1300);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new RuntimeException(e);
+                }
+                return mockResponse;
+            }
+        };
+
+        // Combined duration is 2600ms > 2000ms timeout, so backup only succeeds if it gets its own fresh 2000ms budget
+        Optional<GoogleSearchPriceGroundingClient.WebGroundingResult> first =
+                client.searchMarketPrice("Kệ Tivi", 2000);
+        assertTrue(first.isPresent());
+        assertTrue(client.isPrimaryInCooldown());
+        assertFalse(client.isCircuitOpen());
+        assertEquals(List.of("gemini-3.5-flash-lite", "gemini-3.1-flash-lite"), invokedModels);
+
+        // Second call must skip primary directly and invoke backup immediately
+        Optional<GoogleSearchPriceGroundingClient.WebGroundingResult> second =
+                client.searchMarketPrice("Kệ Tivi 2", 2000);
+        assertTrue(second.isPresent());
+        assertEquals(List.of("gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.1-flash-lite"), invokedModels);
     }
 }
